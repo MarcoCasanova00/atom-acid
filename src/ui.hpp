@@ -140,8 +140,12 @@ public:
         const int x0 = std::max(0, x), y0 = std::max(0, y);
         const int x1 = std::min(w, x + rw), y1 = std::min(h, y + rh);
         if (x1 <= x0 || y1 <= y0) return;
-        static const std::uint32_t palette[4] = {0x0A0806u, 0x5A3408u, 0xC88010u, 0xFFB000u};
-        const std::uint32_t color = 0xff000000u | palette[shade & 3];
+        // Retro sector-panel palette: warm charcoal + multi-tone amber.
+        static const std::uint32_t palette[8] = {
+            0x0B0805u, 0x191510u, 0x6E4E20u, 0xFFB000u, 0xFFE9C0u,
+            0x33291Au, 0x9A7C3Au, 0x45371Fu
+        };
+        const std::uint32_t color = 0xff000000u | palette[shade & 7];
         for (int j = y0; j < y1; ++j)
             std::fill(pixels_.begin() + static_cast<std::size_t>(j) * w + x0,
                       pixels_.begin() + static_cast<std::size_t>(j) * w + x1, color);
@@ -204,10 +208,11 @@ public:
     }
     void clear(int shade) override { rect(0, 0, w, h, shade); }
     void rect(int x, int y, int rw, int rh, int shade) override {
-        static const std::uint8_t palette[4][3] = {
-            {10, 8, 6}, {90, 52, 8}, {200, 128, 16}, {255, 176, 0}
+        static const std::uint8_t palette[8][3] = {
+            {11, 8, 5}, {25, 21, 16}, {110, 78, 32}, {255, 176, 0},
+            {255, 233, 192}, {51, 41, 26}, {154, 124, 58}, {69, 55, 31}
         };
-        const auto& c = palette[shade & 3];
+        const auto& c = palette[shade & 7];
         for (int j = y; j < y + rh; ++j) {
             if (j < 0 || j >= h) continue;
             for (int i = x; i < x + rw; ++i) {
@@ -244,6 +249,43 @@ inline std::string pad_num(float v, int width, int decimals) {
     return buf;
 }
 
+// ---- retro sector-panel primitives ----
+// Filled disc via scanline runs (cheap, uses rect()).
+inline void draw_disc(Canvas& c, int cx, int cy, int r, int shade) {
+    for (int dy = -r; dy <= r; ++dy) {
+        const int y = cy + dy;
+        if (y < 0 || y >= c.h) continue;
+        const int half = static_cast<int>(std::sqrt(std::max(0, r * r - dy * dy)));
+        c.rect(cx - half, y, half * 2, 1, shade);
+    }
+}
+
+// Angular band between radii r0..r1, from a0 to a1 degrees (0 = right, CCW).
+inline void draw_ring_seg(Canvas& c, int cx, int cy, int r0, int r1,
+                          double a0, double a1, int shade) {
+    constexpr double kDeg = 3.14159265358979323846 / 180.0;
+    if (a1 < a0) std::swap(a0, a1);
+    const int a_start = static_cast<int>(std::ceil(a0));
+    const int a_end = static_cast<int>(std::floor(a1));
+    for (int a = a_start; a <= a_end; ++a) {
+        const double rad = static_cast<double>(a) * kDeg;
+        const double ca = std::cos(rad);
+        const double sa = std::sin(rad);
+        for (int r = r0; r <= r1; ++r)
+            c.rect(cx + static_cast<int>(r * ca), cy - static_cast<int>(r * sa),
+                   2, 2, shade);
+    }
+}
+
+// Radial tick from r0 to r1 at deg degrees.
+inline void draw_tick(Canvas& c, int cx, int cy, int r0, int r1, double deg, int shade) {
+    constexpr double kDeg = 3.14159265358979323846 / 180.0;
+    const double rad = deg * kDeg;
+    const double ca = std::cos(rad), sa = std::sin(rad);
+    for (int r = r0; r <= r1; ++r)
+        c.rect(cx + static_cast<int>(r * ca), cy - static_cast<int>(r * sa), 2, 2, shade);
+}
+
 // What draw_screen needs to render: current page, selection, clock state.
 struct ViewState {
     int page = 0;          // 0 PARAM, 1 STEP, 2 CLOCK, 3 SYS
@@ -256,145 +298,126 @@ struct ViewState {
     bool external = false; // currently following the external MIDI clock
 };
 
-// Draw the instrument. Designed for 800x480 but scales to any framebuffer size.
+// Draw the instrument: a cluster of eight-sector analog screens.
+// Central 16-step dial, three radial gauges (BPM / mode / PPQN), and five
+// mini sector-knobs. Everything stays visible at once; the page changes only
+// which element gets focus.
 inline void draw_screen(Canvas& c, const Sequencer& seq, const ViewState& vs) {
     const int W = c.w, H = c.h;
     c.clear(0);
 
-    // Header
-    c.rect(0, 0, W, 28, 1);
-    c.text(6, 8, vs.external ? "ATOM ACID < FM1 CLK" : "ATOM ACID > INT CLK", 3, 2);
-    std::string bpm_s = pad_num(vs.external ? vs.bpm : vs.set_bpm, 6, 1) + " BPM";
-    c.text(W - static_cast<int>(bpm_s.size()) * 12 - 8, 8, bpm_s.c_str(), 3, 2);
-    c.rect(0, 28, W, 2, 2);
-
-    // 16 steps, two rows of eight, Elektron-style boxed pads
-    const int grid_top = 40;
-    const int grid_h = H * 47 / 100;
-    const int pad_w = (W - 24) / 8;
-    const int pad_h = (grid_h - 20) / 2;
-    for (int i = 0; i < Sequencer::kSteps; ++i) {
-        const int row = i / 8, col = i % 8;
-        const int x = 12 + col * pad_w;
-        const int y = grid_top + row * (pad_h + 8);
-        const bool on = i == seq.current_step();
-        const bool sel = vs.page == 1 && i == vs.sel_pad;
-        // Editor ring behind the selected pad on the STEP page.
-        if (sel) c.rect(x - 2, y - 2, pad_w - 2, pad_h + 4, 3);
-        c.rect(x, y, pad_w - 6, pad_h, on ? 3 : 1);
-        if (!on) c.rect(x + 1, y + 1, pad_w - 8, 1, 2);
-        if (seq.step(i).rest) {
-            c.text(x + 8, y + pad_h / 3, "--", on ? 0 : 2, 2);
-        } else {
-            const int n = static_cast<int>(seq.knobs.root_note + seq.step(i).note);
-            const std::string s = note_label(n);
-            c.text(x + 8, y + pad_h / 3, s.c_str(), on ? 0 : 3, 2);
-        }
-        if (seq.step(i).accent) c.rect(x + pad_w - 14, y + 6, 6, 6, on ? 0 : 3);
-        if (seq.step(i).slide) c.rect(x + 6, y + pad_h - 12, pad_w - 18, 3, on ? 0 : 2);
-    }
-    c.rect(12, grid_top + 2 * pad_h + 4, W - 24, 2, 2);
-
-    const int content_y = grid_top + 2 * pad_h + 14;
-    const int row_h = 20;
-
-    if (vs.page == 0) {
-        // PARAM: the knob column (CUT/RES/DEC/DRV/ACC)
-        const char* names[5] = {"CUT", "RES", "DEC", "DRV", "ACC"};
-        char values[5][16];
-        std::snprintf(values[0], sizeof(values[0]), "%6.0f", seq.knobs.cutoff);
-        std::snprintf(values[1], sizeof(values[1]), "%6.0f", seq.knobs.resonance * 100.0f);
-        std::snprintf(values[2], sizeof(values[2]), "%5.1fS", seq.knobs.decay);
-        std::snprintf(values[3], sizeof(values[3]), "%5.2F", seq.knobs.drive);
-        std::snprintf(values[4], sizeof(values[4]), "%6.0f", seq.knobs.accent * 100.0f);
-        for (int i = 0; i < 5; ++i) {
-            const int y = content_y + i * row_h;
-            const bool sel = i == vs.selected;
-            if (sel) c.rect(8, y - 2, W - 16, row_h - 2, 1);
-            c.text(14, y, (sel ? "> " : "  "), 3, 1);
-            c.text(28, y, names[i], sel ? 3 : 2, 1);
-            c.text(96, y, values[i], sel ? 3 : 2, 1);
-            const float v[5] = {
-                seq.knobs.cutoff / 8000.0f, seq.knobs.resonance,
-                seq.knobs.decay / 10.0f, seq.knobs.drive / 3.0f, seq.knobs.accent
-            };
-            const int bar_x = 200, bar_w = W - bar_x - 16;
-            c.rect(bar_x, y + 3, bar_w, 8, 1);
-            c.rect(bar_x, y + 3, static_cast<int>(bar_w * std::clamp(v[i], 0.0f, 1.0f)),
-                   8, sel ? 3 : 2);
-        }
-    } else if (vs.page == 1) {
-        // STEP: pattern banner + edit hints + selected step detail
-        const std::string ptn = "PTN " + std::to_string(seq.pattern + 1) +
-                                "/" + std::to_string(Sequencer::kPatterns) + "  " +
-                                seq.pattern_name();
-        c.text(14, content_y, ptn.c_str(), 3, 2);
-        c.text(14, content_y + 26, "STEP EDIT  PGUP/PGDN PTN  G ROLL  H SONG", 2, 1);
-        c.text(14, content_y + 46, "ARROWS MOVE  +/- NOTE  A ACC L SLI R REST", 2, 1);
-        const int sp = vs.sel_pad >= 0 ? vs.sel_pad : 0;
-        const Step& s = seq.step(sp);
-        char detail[64];
-        std::snprintf(detail, sizeof(detail), "STEP %02d: %s  ACC:%s SLI:%s RST:%s",
-                      sp + 1, note_label(static_cast<int>(seq.knobs.root_note + s.note)).c_str(),
-                      s.accent ? "ON" : "off", s.slide ? "ON" : "off",
-                      s.rest ? "ON" : "off");
-        c.text(14, content_y + 84, detail, 3, 1);
-    } else if (vs.page == 2) {
-        // CLOCK: source mode, PPQN, internal tempo
-        const char* names[3] = {"MODE", "PPQN", "BPM"};
-        const char* modes[3] = {"AUTO", "INT", "EXT"};
-        char values[3][16];
-        std::snprintf(values[0], sizeof(values[0]), "%s", modes[seq.clock_mode & 3]);
-        std::snprintf(values[1], sizeof(values[1]), "%d", vs.ppqn);
-        std::snprintf(values[2], sizeof(values[2]), "%5.1f", vs.set_bpm);
-        for (int i = 0; i < 3; ++i) {
-            const int y = content_y + i * row_h;
-            const bool sel = i == vs.selected;
-            if (sel) c.rect(8, y - 2, W - 16, row_h - 2, 1);
-            c.text(14, y, (sel ? "> " : "  "), 3, 1);
-            c.text(28, y, names[i], sel ? 3 : 2, 1);
-            c.text(96, y, values[i], sel ? 3 : 2, 1);
-            const float fr[3] = {
-                seq.clock_mode == 0 ? 0.5f : (seq.clock_mode == 1 ? 0.2f : 0.8f),
-                vs.ppqn >= 96 ? 1.0f : (vs.ppqn >= 48 ? 0.5f : 0.25f),
-                std::clamp((vs.set_bpm - 40.0f) / 260.0f, 0.0f, 1.0f)
-            };
-            const int bar_x = 200, bar_w = W - bar_x - 16;
-            c.rect(bar_x, y + 3, bar_w, 8, 1);
-            c.rect(bar_x, y + 3, static_cast<int>(bar_w * fr[i]), 8, sel ? 3 : 2);
-        }
-        c.text(14, content_y + 3 * row_h + 6, "EXT ignores INT; AUTO follows FM1 when clock seen", 2, 1);
-    } else {
-        // SYS: read-only information
-        c.text(14, content_y, "ATOM ACID v1.1 (GEN)", 3, 2);
-        c.text(14, content_y + 28, "303 ACID VOICE  DIODE LADDER", 2, 1);
-        c.text(14, content_y + 48, "AUDIO: ALSA default  UI: framebuffer/VNC", 2, 1);
-        c.text(14, content_y + 68, "CLK: USB MIDI FM-1 (24/48/96 PPQN)", 2, 1);
-        c.text(14, content_y + 88, "PAGES: F1-F4 OR S P C Y", 2, 1);
-        c.text(14, content_y + 108, "GEN: PHRYGIAN DOM  C2  (G ROLL / H SONG)", 2, 1);
-    }
-
-    // Status + softkeys (the active page is filled)
-    const int foot = H - 24;
-    c.rect(0, foot - 2, W, 2, 2);
-    c.text(8, foot, vs.clock_ok ? "CLK OK" : "NO CLK", vs.clock_ok ? 3 : 2, 1);
-    c.text(96, foot, seq.running() ? "PLAY" : "STOP", 3, 1);
+    // ---- header strip ----
+    c.rect(0, 0, W, 30, 1);
+    c.text(8, 8, "ATOM ACID", 3, 2);
+    c.text(320, 12, vs.external ? "FM1 CLK" : "INT CLK", 4, 1);
+    c.text(400, 12, seq.running() ? "PLAY" : "STOP", 3, 1);
     const std::string ptn = "PTN " + std::to_string(seq.pattern + 1) + "/" +
-                            std::to_string(Sequencer::kPatterns) + " " +
+                            std::to_string(Sequencer::kPatterns) + "  " +
                             seq.pattern_name();
-    c.text(168, foot, ptn.c_str(), 3, 1);
-    const std::string clk = (vs.external ? "USB MIDI " : "INTERNAL ") +
-                            std::to_string(vs.ppqn) + "PPQN  GEN";
-    c.text(280, foot, clk.c_str(), 2, 1);
-    const char* keys[4] = {"STEP", "PARAM", "CLOCK", "SYS"};
-    const int kx[4] = {W - 240, W - 176, W - 112, W - 48};
-    const int kw[4] = {56, 56, 56, 44};
-    const int kt[4] = {W - 234, W - 170, W - 106, W - 42};
-    for (int i = 0; i < 4; ++i) {
-        const bool active = vs.page == i;
-        c.rect(kx[i], foot - 2, kw[i], 22, active ? 3 : 1);
-        c.text(kt[i], foot, keys[i], active ? 0 : 3, 1);
+    c.text(480, 12, ptn.c_str(), vs.page == 1 ? 4 : 2, 1);
+    c.rect(0, 30, W, 2, 5);
+
+    // ---- central dial ----
+    const int cx = 255, cy = 252, R = 175;
+    draw_disc(c, cx, cy, R + 6, 1);                    // halo panel
+    draw_ring_seg(c, cx, cy, R - 2, R + 3, 0, 360, 5); // outer trough
+    draw_ring_seg(c, cx, cy, 96, 101, 0, 360, 5);      // inner groove
+    for (int i = 0; i < 8; ++i)                        // orb ticks
+        draw_tick(c, cx, cy, 84, 96, static_cast<double>(i) * 45.0, 6);
+
+    // step ring: inner band = steps 0-7, outer band = steps 8-15
+    for (int i = 0; i < Sequencer::kSteps; ++i) {
+        const bool outer = i >= 8;
+        const int r0 = outer ? 150 : 118;
+        const int r1 = outer ? 172 : 146;
+        const double a0 = -90.0 + static_cast<double>(i) * 22.5;
+        const double a1 = a0 + 21.0;
+        const Step& s = seq.step(i);
+        const int shade = s.rest ? 2 : (s.accent ? 3 : 6);
+        draw_ring_seg(c, cx, cy, r0, r1, a0, a1, shade);
+        if (s.slide) { // slide marker: inner mid-band
+            const int rs = (r0 + r1) / 2;
+            draw_ring_seg(c, cx, cy, rs, rs + 3, a0 + 2, a1 - 2, 7);
+        }
+        if (i == seq.current_step())                    // current step glow
+            draw_ring_seg(c, cx, cy, r1 + 4, r1 + 8, a0 - 1, a1 + 1, 4);
+        if (vs.page == 1 && i == vs.sel_pad)            // editor selection
+            draw_ring_seg(c, cx, cy, r0 - 5, r0 - 1, a0 - 1, a1 + 1, 4);
     }
+
+    // center hub
+    draw_disc(c, cx, cy, 76, 0);
+    draw_ring_seg(c, cx, cy, 76, 81, 0, 360, 6);
+    c.text(cx - 52, cy - 40, seq.pattern_name(), 3, 2);
+    const std::string ptn_c = "PTN " + std::to_string(seq.pattern + 1);
+    c.text(cx - 40, cy - 16, ptn_c.c_str(), 4, 1);
+    const char* hint[4] = {"KNOBS BELOW", "STEP EDIT: MOVE/EDIT",
+                            "GAUGES RIGHT", "BANK OK"};
+    c.text(cx - 64, cy + 6, hint[vs.page & 3], 2, 1);
+    const std::string rt = note_label(static_cast<int>(seq.knobs.root_note));
+    c.text(cx - 24, cy + 30, rt.c_str(), 6, 1);
+
+    // ---- right gauge stack: BPM / MODE / PPQN ----
+    const int gx = 676;
+    const int ga = 110;
+    auto gauge = [&](int gy, const char* label, double frac, std::string txt) {
+        draw_ring_seg(c, gx, gy, 26, 34, 0, 360, 5);
+        draw_ring_seg(c, gx, gy, 27, 33, 135, 135 + 270.0 * frac, 3);
+        draw_ring_seg(c, gx, gy, 24, 26, 0, 360, 6);
+        c.text(gx - 22, gy - 4, txt.c_str(), 4, 1);
+        c.text(gx - 20, gy + 16, label, 2, 1);
+    };
+    const float bpmf = vs.external ? vs.bpm : vs.set_bpm;
+    gauge(ga, "BPM", std::clamp((bpmf - 40.0f) / 260.0f, 0.0f, 1.0f),
+          pad_num(bpmf, 5, 1));
+    const int mode = seq.clock_mode & 3;
+    {
+        const int gy = ga + 120;
+        draw_ring_seg(c, gx, gy, 26, 34, 0, 360, 5);
+        for (int m = 0; m < 3; ++m)
+            draw_ring_seg(c, gx, gy, 27, 33, 120 * m, 120 * m + 114,
+                          m == mode ? 3 : 2);
+        c.text(gx - 20, gy - 4, (mode == 0 ? "AUTO" : mode == 1 ? "INT" : "EXT"),
+               4, 1);
+        c.text(gx - 24, gy + 16, "MODE", 2, 1);
+    }
+    {
+        const int gy = ga + 240;
+        const float qfrac = vs.ppqn >= 96 ? 1.0f : (vs.ppqn >= 48 ? 0.5f : 0.25f);
+        gauge(gy, "PPQN", qfrac, std::to_string(vs.ppqn));
+    }
+
+    // ---- bottom knob wheels: CUT RES DEC DRV ACC ----
+    const int ky = 428;
+    const char* kn[5] = {"CUT", "RES", "DEC", "DRV", "ACC"};
+    const float kv[5] = {
+        seq.knobs.cutoff / 8000.0f, seq.knobs.resonance,
+        seq.knobs.decay / 10.0f, seq.knobs.drive / 3.0f, seq.knobs.accent
+    };
+    char val[5][10];
+    std::snprintf(val[0], sizeof(val[0]), "%4.0f", seq.knobs.cutoff);
+    std::snprintf(val[1], sizeof(val[1]), "%4.0f", seq.knobs.resonance * 100.0f);
+    std::snprintf(val[2], sizeof(val[2]), "%4.1f", seq.knobs.decay);
+    std::snprintf(val[3], sizeof(val[3]), "%4.2f", seq.knobs.drive);
+    std::snprintf(val[4], sizeof(val[4]), "%4.0f", seq.knobs.accent * 100.0f);
+    for (int i = 0; i < 5; ++i) {
+        const int kx = 80 + i * 160;
+        const bool sel = vs.page == 0 && vs.selected == i;
+        draw_ring_seg(c, kx, ky, 26, 34, 0, 360, sel ? 4 : 5);
+        draw_ring_seg(c, kx, ky, 16, 24, 0, 360, 2);
+        draw_ring_seg(c, kx, ky, 17, 23, 135, 135 + 270.0 * kv[i],
+                      sel ? 3 : 6);
+        c.text(kx - 9, ky - 4, val[i], sel ? 4 : 3, 1);
+        c.text(kx - 12, ky + 20, kn[i], sel ? 4 : 2, 1);
+    }
+
+    // ---- footer hints ----
+    c.rect(0, H - 22, W, 2, 5);
+    c.text(8, H - 16, "F1-F4 PAGES · SPACE PLAY · A/L/R ACC/SLI/RST", 2, 1);
+    c.text(430, H - 16, "G ROLL · H SONG", 2, 1);
+    c.text(616, H - 16,
+           vs.clock_ok ? (vs.external ? "CLK FM1" : "CLK INT") : "NO CLK",
+           vs.clock_ok ? 3 : 2, 1);
 }
 
 } // namespace acid
