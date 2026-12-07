@@ -140,9 +140,11 @@ public:
         const int x0 = std::max(0, x), y0 = std::max(0, y);
         const int x1 = std::min(w, x + rw), y1 = std::min(h, y + rh);
         if (x1 <= x0 || y1 <= y0) return;
-        // Crescent-style palette: black bg, amber accent, grey mid, cream text.
-        static const std::uint32_t palette[5] = {
-            0x000000u, 0x202429u, 0x94959Cu, 0xFFBA00u, 0xF6EADEu
+        // Crescent-style palette: black bg, amber accent, grey mid, cream text,
+        // plus panel-highlight and dim-amber depth tones.
+        static const std::uint32_t palette[7] = {
+            0x000000u, 0x202429u, 0x94959Cu, 0xFFBA00u, 0xF6EADEu,
+            0x3A3F46u, 0x5A4400u
         };
         const std::uint32_t color = 0xff000000u | palette[shade & 7];
         for (int j = y0; j < y1; ++j)
@@ -207,10 +209,11 @@ public:
     }
     void clear(int shade) override { rect(0, 0, w, h, shade); }
     void rect(int x, int y, int rw, int rh, int shade) override {
-        // Crescent-style palette: black bg, amber accent, grey mid, cream text.
-        static const std::uint8_t palette[5][3] = {
+        // Crescent-style palette: black bg, amber accent, grey mid, cream text,
+        // plus depth tones.
+        static const std::uint8_t palette[7][3] = {
             {0, 0, 0}, {32, 36, 41}, {148, 149, 156},
-            {255, 186, 0}, {246, 234, 222}
+            {255, 186, 0}, {246, 234, 222}, {58, 63, 70}, {90, 68, 0}
         };
         const auto& c = palette[shade & 7];
         for (int j = y; j < y + rh; ++j) {
@@ -261,6 +264,24 @@ struct ViewState {
     bool external = false; // currently following the external MIDI clock
 };
 
+// Keycap-style face: light grey edge, dark panel face with top highlight, and
+// trimmed corners — the Crescent/OP-1 tactile look. `on` = active (amber).
+inline void key_face(Canvas& c, int x, int y, int w, int h, bool on) {
+    if (on) {
+        c.rect(x - 1, y - 1, w + 2, h + 2, 2);   // grey rim
+        c.rect(x, y, w, h, 3);                     // amber face
+    } else {
+        c.rect(x - 1, y - 1, w + 2, h + 2, 2);    // grey rim
+        c.rect(x, y, w, h, 1);                     // dark face
+        c.rect(x + 1, y + 1, w - 2, 1, 5);        // top highlight
+    }
+    // trimmed corners (2 px) for the keycap shape
+    c.rect(x, y, 2, 2, 0);
+    c.rect(x + w - 2, y, 2, 2, 0);
+    c.rect(x, y + h - 2, 2, 2, 0);
+    c.rect(x + w - 2, y + h - 2, 2, 2, 0);
+}
+
 // Draw the instrument. Designed for 800x480 but scales to any framebuffer size.
 inline void draw_screen(Canvas& c, const Sequencer& seq, const ViewState& vs) {
     const int W = c.w, H = c.h;
@@ -285,9 +306,8 @@ inline void draw_screen(Canvas& c, const Sequencer& seq, const ViewState& vs) {
         const bool on = i == seq.current_step();
         const bool sel = vs.page == 1 && i == vs.sel_pad;
         // Editor ring behind the selected pad on the STEP page.
-        if (sel) c.rect(x - 2, y - 2, pad_w - 2, pad_h + 4, 3);
-        c.rect(x, y, pad_w - 6, pad_h, on ? 3 : 1);
-        if (!on) c.rect(x + 1, y + 1, pad_w - 8, 1, 2);
+        if (sel) c.rect(x - 3, y - 3, pad_w, pad_h + 6, 4);
+        key_face(c, x, y, pad_w - 6, pad_h, on);
         if (seq.step(i).rest) {
             c.text(x + 8, y + pad_h / 3, "--", on ? 0 : 2, 2);
         } else {
@@ -295,8 +315,8 @@ inline void draw_screen(Canvas& c, const Sequencer& seq, const ViewState& vs) {
             const std::string s = note_label(n);
             c.text(x + 8, y + pad_h / 3, s.c_str(), on ? 0 : 3, 2);
         }
-        if (seq.step(i).accent) c.rect(x + pad_w - 14, y + 6, 6, 6, on ? 0 : 3);
-        if (seq.step(i).slide) c.rect(x + 6, y + pad_h - 12, pad_w - 18, 3, on ? 0 : 2);
+        if (seq.step(i).accent) c.rect(x + pad_w - 16, y + 8, 6, 6, on ? 0 : 3);
+        if (seq.step(i).slide) c.rect(x + 8, y + pad_h - 14, pad_w - 20, 3, on ? 0 : 6);
     }
     c.rect(12, grid_top + 2 * pad_h + 4, W - 24, 2, 2);
 
@@ -392,12 +412,12 @@ inline void draw_screen(Canvas& c, const Sequencer& seq, const ViewState& vs) {
                             std::to_string(vs.ppqn) + "PPQN  GEN";
     c.text(280, foot, clk.c_str(), 2, 1);
     const char* keys[4] = {"STEP", "PARAM", "CLOCK", "SYS"};
-    const int kx[4] = {W - 240, W - 176, W - 112, W - 48};
-    const int kw[4] = {56, 56, 56, 44};
-    const int kt[4] = {W - 234, W - 170, W - 106, W - 42};
+    const int kx[4] = {W - 244, W - 180, W - 116, W - 50};
+    const int kw[4] = {60, 60, 60, 48};
+    const int kt[4] = {W - 238, W - 174, W - 110, W - 44};
     for (int i = 0; i < 4; ++i) {
         const bool active = vs.page == i;
-        c.rect(kx[i], foot - 2, kw[i], 22, active ? 3 : 1);
+        key_face(c, kx[i], foot - 2, kw[i], 22, active);
         c.text(kt[i], foot, keys[i], active ? 0 : 3, 1);
     }
 }
