@@ -140,8 +140,11 @@ public:
         const int x0 = std::max(0, x), y0 = std::max(0, y);
         const int x1 = std::min(w, x + rw), y1 = std::min(h, y + rh);
         if (x1 <= x0 || y1 <= y0) return;
-        static const std::uint32_t palette[4] = {0x0A0806u, 0x5A3408u, 0xC88010u, 0xFFB000u};
-        const std::uint32_t color = 0xff000000u | palette[shade & 3];
+        // Crescent-style palette: black bg, amber accent, grey mid, cream text.
+        static const std::uint32_t palette[5] = {
+            0x000000u, 0x202429u, 0x94959Cu, 0xFFBA00u, 0xF6EADEu
+        };
+        const std::uint32_t color = 0xff000000u | palette[shade & 7];
         for (int j = y0; j < y1; ++j)
             std::fill(pixels_.begin() + static_cast<std::size_t>(j) * w + x0,
                       pixels_.begin() + static_cast<std::size_t>(j) * w + x1, color);
@@ -204,10 +207,12 @@ public:
     }
     void clear(int shade) override { rect(0, 0, w, h, shade); }
     void rect(int x, int y, int rw, int rh, int shade) override {
-        static const std::uint8_t palette[4][3] = {
-            {10, 8, 6}, {90, 52, 8}, {200, 128, 16}, {255, 176, 0}
+        // Crescent-style palette: black bg, amber accent, grey mid, cream text.
+        static const std::uint8_t palette[5][3] = {
+            {0, 0, 0}, {32, 36, 41}, {148, 149, 156},
+            {255, 186, 0}, {246, 234, 222}
         };
-        const auto& c = palette[shade & 3];
+        const auto& c = palette[shade & 7];
         for (int j = y; j < y + rh; ++j) {
             if (j < 0 || j >= h) continue;
             for (int i = x; i < x + rw; ++i) {
@@ -313,7 +318,7 @@ inline void draw_screen(Canvas& c, const Sequencer& seq, const ViewState& vs) {
             if (sel) c.rect(8, y - 2, W - 16, row_h - 2, 1);
             c.text(14, y, (sel ? "> " : "  "), 3, 1);
             c.text(28, y, names[i], sel ? 3 : 2, 1);
-            c.text(96, y, values[i], sel ? 3 : 2, 1);
+            c.text(96, y, values[i], sel ? 4 : 2, 1);
             const float v[5] = {
                 seq.knobs.cutoff / 8000.0f, seq.knobs.resonance,
                 seq.knobs.decay / 10.0f, seq.knobs.drive / 3.0f, seq.knobs.accent
@@ -353,7 +358,7 @@ inline void draw_screen(Canvas& c, const Sequencer& seq, const ViewState& vs) {
             if (sel) c.rect(8, y - 2, W - 16, row_h - 2, 1);
             c.text(14, y, (sel ? "> " : "  "), 3, 1);
             c.text(28, y, names[i], sel ? 3 : 2, 1);
-            c.text(96, y, values[i], sel ? 3 : 2, 1);
+            c.text(96, y, values[i], sel ? 4 : 2, 1);
             const float fr[3] = {
                 seq.clock_mode == 0 ? 0.5f : (seq.clock_mode == 1 ? 0.2f : 0.8f),
                 vs.ppqn >= 96 ? 1.0f : (vs.ppqn >= 48 ? 0.5f : 0.25f),
@@ -377,12 +382,12 @@ inline void draw_screen(Canvas& c, const Sequencer& seq, const ViewState& vs) {
     // Status + softkeys (the active page is filled)
     const int foot = H - 24;
     c.rect(0, foot - 2, W, 2, 2);
-    c.text(8, foot, vs.clock_ok ? "CLK OK" : "NO CLK", vs.clock_ok ? 3 : 2, 1);
-    c.text(96, foot, seq.running() ? "PLAY" : "STOP", 3, 1);
+    c.text(8, foot, vs.clock_ok ? "CLK OK" : "NO CLK", vs.clock_ok ? 4 : 3, 1);
+    c.text(96, foot, seq.running() ? "PLAY" : "STOP", 4, 1);
     const std::string ptn = "PTN " + std::to_string(seq.pattern + 1) + "/" +
                             std::to_string(Sequencer::kPatterns) + " " +
                             seq.pattern_name();
-    c.text(168, foot, ptn.c_str(), 3, 1);
+    c.text(168, foot, ptn.c_str(), 4, 1);
     const std::string clk = (vs.external ? "USB MIDI " : "INTERNAL ") +
                             std::to_string(vs.ppqn) + "PPQN  GEN";
     c.text(280, foot, clk.c_str(), 2, 1);

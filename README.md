@@ -7,7 +7,7 @@ No desktop, no window manager, no VST host, no JUCE/Qt. The binary draws the
 instrument straight to `/dev/fb0`, takes 24 PPQN clock (configurable) from the
 FM-1 over USB MIDI, and plays a long-tailed 303-style voice through ALSA.
 
-The screen follows the Elektron monochrome/amber language: boxed step pads,
+The screen follows the Crescent-style black/amber/cream language: boxed step pads,
 a page area, and four functional softkeys.
 
 ## Current state
