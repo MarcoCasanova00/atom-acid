@@ -3,6 +3,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -252,6 +253,52 @@ inline std::string pad_num(float v, int width, int decimals) {
     return buf;
 }
 
+// Cheap arc/sector brush made of small rects. Angles in degrees, 0 = right,
+// positive counter-clockwise. Used for the retro radial gauges.
+inline void draw_arc(Canvas& c, int cx, int cy, int r_outer, int r_inner,
+                     double a0, double a1, int shade) {
+    constexpr double kDeg = 3.14159265358979323846 / 180.0;
+    if (a1 < a0) std::swap(a0, a1);
+    const int a_start = static_cast<int>(std::ceil(a0));
+    const int a_end = static_cast<int>(std::floor(a1));
+    for (int a = a_start; a <= a_end; ++a) {
+        const double rad = static_cast<double>(a) * kDeg;
+        const double ca = std::cos(rad);
+        const double sa = std::sin(rad);
+        for (int r = r_inner; r <= r_outer; ++r)
+            c.rect(cx + static_cast<int>(r * ca), cy - static_cast<int>(r * sa),
+                   2, 2, shade);
+    }
+}
+
+// Eight-segment radial gauge with a glowing sweep.
+inline void draw_sector_gauge(Canvas& c, int cx, int cy, double frac) {
+    const int ro = 22, ri = 13;
+    // faint full track
+    draw_arc(c, cx, cy, ro, ri, 0, 360, 1);
+    // eight sector ticks
+    for (int i = 0; i < 8; ++i) {
+        const double a = static_cast<double>(i) * 45.0;
+        draw_arc(c, cx, cy, ro + 3, ro + 1, a - 1.5, a + 1.5, 2);
+    }
+    // active sweep: 270° scale, starting at 7 o'clock
+    const double a0 = 135.0;
+    const double sweep = 270.0 * std::clamp(frac, 0.0, 1.0);
+    if (sweep > 1.0) draw_arc(c, cx, cy, ro - 1, ri + 1, a0, a0 + sweep, 3);
+}
+
+// Neumorphic groove slider: inset well with rim, inner highlight and fill.
+inline void draw_groove(Canvas& c, int x, int y, int w, int h, float frac,
+                        bool selected) {
+    c.rect(x - 1, y + 2, w + 2, h + 2, 7);          // drop shadow
+    c.rect(x - 1, y + 1, w + 2, h + 2, 2);          // rim
+    c.rect(x, y + 2, w, h, 1);                      // well face
+    c.rect(x + 2, y + 3, w - 4, 1, 5);             // inner top highlight
+    const int fill = static_cast<int>(w * std::clamp(frac, 0.0f, 1.0f));
+    c.rect(x + 1, y + 3, fill, h - 2, selected ? 3 : 2);
+    if (selected) c.rect(x + 1, y + 3, fill, 1, 4);
+}
+
 // What draw_screen needs to render: current page, selection, clock state.
 struct ViewState {
     int page = 0;          // 0 PARAM, 1 STEP, 2 CLOCK, 3 SYS
@@ -290,8 +337,10 @@ inline void draw_screen(Canvas& c, const Sequencer& seq, const ViewState& vs) {
     // Header
     c.rect(0, 0, W, 28, 1);
     c.text(6, 8, vs.external ? "ATOM ACID < FM1 CLK" : "ATOM ACID > INT CLK", 3, 2);
-    std::string bpm_s = pad_num(vs.external ? vs.bpm : vs.set_bpm, 6, 1) + " BPM";
-    c.text(W - static_cast<int>(bpm_s.size()) * 12 - 8, 8, bpm_s.c_str(), 3, 2);
+    const float bpm_now = vs.external ? vs.bpm : vs.set_bpm;
+    std::string bpm_s = pad_num(bpm_now, 6, 1) + " BPM";
+    c.text(W - static_cast<int>(bpm_s.size()) * 12 - 34, 8, bpm_s.c_str(), 3, 2);
+    draw_sector_gauge(c, W - 22, 14, (bpm_now - 40.0f) / 260.0f);
     c.rect(0, 28, W, 2, 2);
 
     // 16 steps, two rows of eight, Elektron-style boxed pads
@@ -344,9 +393,7 @@ inline void draw_screen(Canvas& c, const Sequencer& seq, const ViewState& vs) {
                 seq.knobs.decay / 10.0f, seq.knobs.drive / 3.0f, seq.knobs.accent
             };
             const int bar_x = 200, bar_w = W - bar_x - 16;
-            c.rect(bar_x, y + 3, bar_w, 8, 1);
-            c.rect(bar_x, y + 3, static_cast<int>(bar_w * std::clamp(v[i], 0.0f, 1.0f)),
-                   8, sel ? 3 : 2);
+            draw_groove(c, bar_x, y, bar_w, 8, v[i], sel);
         }
     } else if (vs.page == 1) {
         // STEP: pattern banner + edit hints + selected step detail
@@ -385,8 +432,7 @@ inline void draw_screen(Canvas& c, const Sequencer& seq, const ViewState& vs) {
                 std::clamp((vs.set_bpm - 40.0f) / 260.0f, 0.0f, 1.0f)
             };
             const int bar_x = 200, bar_w = W - bar_x - 16;
-            c.rect(bar_x, y + 3, bar_w, 8, 1);
-            c.rect(bar_x, y + 3, static_cast<int>(bar_w * fr[i]), 8, sel ? 3 : 2);
+            draw_groove(c, bar_x, y, bar_w, 8, fr[i], sel);
         }
         c.text(14, content_y + 3 * row_h + 6, "EXT ignores INT; AUTO follows FM1 when clock seen", 2, 1);
     } else {
