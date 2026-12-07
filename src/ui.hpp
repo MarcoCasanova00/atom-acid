@@ -361,9 +361,9 @@ inline void draw_screen(Canvas& c, const Sequencer& seq, const ViewState& vs) {
     c.text(cx - 44, cy - 16, ptn_c.c_str(), 4, 2);
     const char* hint[4] = {"KNOBS BELOW", "STEP EDIT: MOVE/EDIT",
                             "GAUGES RIGHT", "BANK OK"};
-    c.text(cx - 64, cy + 8, hint[vs.page & 3], 2, 2);
+    c.text(cx - 64, cy + 8, hint[vs.page & 3], 4, 2);
     const std::string rt = note_label(static_cast<int>(seq.knobs.root_note));
-    c.text(cx - 24, cy + 36, rt.c_str(), 6, 2);
+    c.text(cx - 24, cy + 36, rt.c_str(), 3, 2);
 
     // ---- right gauge stack: BPM / MODE / PPQN ----
     const int gx = 676;
@@ -373,7 +373,7 @@ inline void draw_screen(Canvas& c, const Sequencer& seq, const ViewState& vs) {
         draw_ring_seg(c, gx, gy, 27, 33, 135, 135 + 270.0 * frac, 3);
         draw_ring_seg(c, gx, gy, 24, 26, 0, 360, 6);
         c.text(gx - 30, gy - 5, txt.c_str(), 4, 2);
-        c.text(gx - 20, gy + 18, label, 2, 2);
+        c.text(gx - 20, gy + 18, label, 3, 2);
     };
     const float bpmf = vs.external ? vs.bpm : vs.set_bpm;
     gauge(ga, "BPM", std::clamp((bpmf - 40.0f) / 260.0f, 0.0f, 1.0f),
@@ -418,15 +418,15 @@ inline void draw_screen(Canvas& c, const Sequencer& seq, const ViewState& vs) {
         draw_ring_seg(c, kx, ky, 17, 23, 135, 135 + 270.0 * kv[i],
                       sel ? 3 : 6);
         c.text(kx - 9, ky - 5, val[i], sel ? 4 : 3, 1);
-        c.text(kx - 13, ky + 22, kn[i], sel ? 4 : 2, 2);
+        c.text(kx - 13, ky + 22, kn[i], sel ? 4 : 3, 2);
     }
 
     // ---- footer hints ----
     c.rect(0, H - 16, W, 2, 5);
-    c.text(8, H - 14, "F1-F4 PAGES · SPACE PLAY · A/L/R ACC/SLI/RST · G/H GEN", 2, 1);
+    c.text(8, H - 14, "F1-F4 PAGES · SPACE PLAY · A/L/R ACC/SLI/RST · G/H GEN", 3, 1);
     c.text(590, H - 14,
            vs.clock_ok ? (vs.external ? "CLK FM1" : "CLK INT") : "NO CLK",
-           vs.clock_ok ? 3 : 2, 1);
+           vs.clock_ok ? 4 : 3, 1);
 }
 
 } // namespace acid
