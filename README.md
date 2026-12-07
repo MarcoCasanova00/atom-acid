@@ -27,17 +27,21 @@ a page area, and four functional softkeys.
 What it does not do yet: song mode / pattern chaining (a live pattern switch
 jumps immediately), MIDI out, sample/audio export on the target.
 
-## Try the UI without the Atom
+## Check the sound before the Atom (headless sim)
+
+The sim build renders a WAV and an amber PPM screenshot with no hardware:
 
 ```sh
-make vnc
-./build/atom-acid-vnc 5905
+make
+./build/atom-acid-sim 4 build/test.wav build/screen.ppm
 ```
 
-Connect a VNC viewer to `127.0.0.1:5905`. The server is a small built-in RFB
-3.8 implementation; it works with TigerVNC/TightVNC/Remmina and needs no X
-server. Note: if the host already runs a VNC server on 5900, that port is
-taken — use 5905. There is no audio in this mode (the Atom build makes sound).
+`build/screen.ppm` shows the UI; `build/test.wav` is the voice playing the
+primed pattern. There is no network UI — the instrument is designed to run
+standalone on the box, and interactive control on the device itself (VT
+keyboard) is the next planned input layer. Until then, on the Atom you
+control it over MIDI: CC 74/71/70/76/77 for knobs, CC 78/Program Change for
+patterns, CC 79/80 for PPQN/clock mode, plus the bank file and MIDI import.
 
 ## Keys
 
@@ -53,7 +57,9 @@ taken — use 5905. There is no audio in this mode (the Atom build makes sound).
 | `A` / `L` / `R` on STEP page | toggle accent / slide / rest on the selected pad |
 | `G` | roll a new random pattern into the current slot (Hypnotik-style) |
 | `H` | generate the 5-part Hypnotik arc across PTN 1–5 |
-| mouse drag (vertical) | turns a knob on PARAM page |
+
+Keyboard input is wired via the future VT input layer (currently the target
+runs headless; control over MIDI is available now).
 
 ## Generative patterns (Hypnotik-style)
 
@@ -222,6 +228,8 @@ the OpenRB-338 project, without copying their sources.
   (tty2..tty6 keep logins), or SSH in.
 - Service keeps restarting: run `atom-acid` by hand from tty2 to see the
   error, or check the service log.
+- No panel/keyboard reaction (target build): that input layer is not wired
+  yet — control via MIDI CC/Program Change or the bank file.
 
 ## Layout
 
@@ -229,8 +237,6 @@ the OpenRB-338 project, without copying their sources.
 src/dsp.hpp        voice: envelopes, ladder filter, overdrive
 src/sequencer.hpp  16-step patterns, PPQN/clock modes, bank data
 src/ui.hpp         amber canvas, 5x7 font, framebuffer + PPM backends, pages
-src/vnc.hpp        minimal RFB 3.8 server (raw encoding), keyboard/pointer
 src/main.cpp       runtime, ALSA audio, ALSA sequencer clock, bank persistence
 deploy/            runit service, systemd unit, installer
-tests/             strict RFB client + headless VNC test runner
 ```

@@ -6,9 +6,6 @@
 #include "ui.hpp"
 #include "midi.hpp"
 #include "generator.hpp"
-#ifdef USE_VNC
-#include "vnc.hpp"
-#endif
 
 #include <algorithm>
 #include <atomic>
@@ -406,74 +403,6 @@ std::string bank_path() {
     return 0;
 }
 
-#ifdef USE_VNC
-// ---- VNC backend: the same screen, served as a raw RFB framebuffer ----
-int run_vnc(Runtime& rt, int port) {
-    VncCanvas canvas(800, 480, &rt.selected, &rt.play, &rt.inc, &rt.dec,
-                     &rt.page, &rt.sel_pad, &rt.pat_set, &rt.pat_delta,
-                     &rt.cmd_acc, &rt.cmd_sli, &rt.cmd_rst,
-                     &rt.gen_roll, &rt.gen_song);
-    // Paint the primed screen before accepting clients: a viewer that connects
-    // immediately must never see an empty canvas.
-    {
-        ViewState vs;
-        vs.set_bpm = rt.base_bpm.load();
-        vs.ppqn = rt.ppqn.load();
-        std::lock_guard<std::mutex> lock(rt.mu);
-        draw_screen(canvas, rt.seq, vs);
-    }
-    std::thread vnc_thread([&] { canvas.serve(port, rt.quit); });
-
-    // Wall-clock internal clock, exactly like the ALSA clock path, so the demo
-    // tempo is real time and not tied to loop iterations.
-    auto last_tick = std::chrono::steady_clock::now();
-    auto last_ui = last_tick;
-    bool was_playing = rt.play.load();
-    while (!rt.quit.load()) {
-        handle_ui(rt);
-        const bool playing = rt.play.load();
-        if (playing != was_playing) {
-            was_playing = playing;
-            std::lock_guard<std::mutex> lock(rt.mu);
-            if (playing) rt.seq.cont(); else rt.seq.stop();
-        }
-        const auto now = std::chrono::steady_clock::now();
-        if (playing) {
-            const float b = rt.base_bpm.load();
-            const float q = static_cast<float>(rt.ppqn.load());
-            const auto period = std::chrono::microseconds(static_cast<long long>(
-                60000000.0 / (b * q)));
-            // Stay on absolute deadlines: sleeping is coarse, but the clock
-            // intervals (and therefore the measured BPM) stay exact.
-            if (now - last_tick > std::chrono::milliseconds(250)) last_tick = now;
-            while (now - last_tick >= period) {
-                last_tick += period;
-                on_clock(rt, last_tick);
-            }
-        } else {
-            last_tick = now;
-        }
-        if (now - last_ui >= std::chrono::milliseconds(33)) {
-            last_ui = now;
-            ViewState vs;
-            vs.page = rt.page.load();
-            vs.selected = rt.selected.load();
-            vs.sel_pad = rt.sel_pad.load();
-            vs.bpm = rt.bpm.load();
-            vs.set_bpm = rt.base_bpm.load();
-            vs.ppqn = rt.ppqn.load();
-            vs.external = external_active(rt);
-            std::lock_guard<std::mutex> lock(rt.mu);
-            draw_screen(canvas, rt.seq, vs);
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(2));
-    }
-    vnc_thread.join();
-    save_bank(rt);
-    return 0;
-}
-#endif
-
 #ifdef USE_ALSA
 // ---- target backend ----
 struct AlsaAudio {
@@ -754,20 +683,9 @@ int main(int argc, char** argv) {
     (void)argv;
     return run_target(rt);
 #else
-#ifdef USE_VNC
-    Runtime rt;
-    load_bank(rt);
-    if (import_midi_dir(rt.seq) > 0) save_bank(rt);
-    g_quit = &rt.quit;
-    std::signal(SIGINT, on_signal);
-    std::signal(SIGTERM, on_signal);
-    const int port = argc > 1 ? std::atoi(argv[1]) : 5900;
-    return run_vnc(rt, port);
-#else
     const int seconds = argc > 1 ? std::atoi(argv[1]) : 4;
     const char* wav = argc > 2 ? argv[2] : "/tmp/opencode/atom-acid-test.wav";
     const char* ppm = argc > 3 ? argv[3] : "/tmp/opencode/atom-acid-screen.ppm";
     return run_sim(seconds, wav, ppm);
-#endif
 #endif
 }
