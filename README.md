@@ -170,6 +170,15 @@ one boot — after that the patterns live in the bank like any edited pattern.
 If you drop a new file in, restart to re-import. The active pattern always
 shows in the footer (`PTN n/8 NAME`), on every page.
 
+### Shipped starter patterns
+
+The repo ships `midi/01-…08-*.mid` — eight classic acid lines generated with
+the built-in Hypnotik-style engine (one per slot, accent/rest patterns, no
+slides). `deploy/install.sh` copies them into the live MIDI folder on install
+**only if that folder is empty**, so your own patterns are never overwritten.
+Note: the "AZS TD-3 Patterns" zip contains TD-3 librarian `.sqs` dumps and
+screenshots, not standard MIDI files — it can't be imported as-is.
+
 ## FM-1 clock
 
 FM-FAM firmware exposes a class-compliant USB MIDI device. On the FM-1 set

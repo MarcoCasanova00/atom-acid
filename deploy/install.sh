@@ -16,6 +16,23 @@ echo "== installing binary"
 install -d /usr/local/bin
 install -m 0755 build/atom-acid /usr/local/bin/atom-acid
 
+echo "== seeding MIDI patterns (only if folder is empty)"
+LIVE_MIDI=""
+if [ -n "${HOME:-}" ]; then
+    LIVE_MIDI="$HOME/.atom-acid/midi"
+else
+    LIVE_MIDI="/var/lib/atom-acid/midi"
+fi
+mkdir -p "$LIVE_MIDI"
+if ls "$LIVE_MIDI"/*.mid >/dev/null 2>&1; then
+    echo "   live folder already has patterns; leaving them untouched"
+else
+    if ls midi/*.mid >/dev/null 2>&1; then
+        cp midi/*.mid "$LIVE_MIDI"/
+        echo "   copied shipped patterns to $LIVE_MIDI"
+    fi
+fi
+
 if [ -d /etc/sv ] && [ -d /var/service ]; then
     echo "== installing runit service"
     install -d /etc/sv/atom-acid
