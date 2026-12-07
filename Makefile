@@ -16,7 +16,7 @@ TARGET = atom-acid-sim
 endif
 
 SRC = src/main.cpp
-HDR = src/dsp.hpp src/sequencer.hpp src/ui.hpp src/midi.hpp src/generator.hpp
+HDR = src/dsp.hpp src/sequencer.hpp src/ui.hpp src/midi.hpp src/generator.hpp src/input.hpp
 BIN = build/$(TARGET)
 SIM = build/atom-acid-sim
 

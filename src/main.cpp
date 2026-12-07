@@ -6,6 +6,7 @@
 #include "ui.hpp"
 #include "midi.hpp"
 #include "generator.hpp"
+#include "input.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -162,28 +163,27 @@ struct Runtime {
             std::lock_guard<std::mutex> lock(rt.mu);
             rt.seq.toggle_rest(sp);
         }
-        // Generative engine: G rolls the current pattern, H writes the arc.
-        if (rt.gen_roll.exchange(false)) {
-            GenParams p;
-            p.seed = rt.gen_seed.fetch_add(1);
-            p.mode = 0;
-            std::lock_guard<std::mutex> lock(rt.mu);
-            generate_pattern(rt.seq, rt.seq.pattern, p);
-            rt.seq.reload_current();
-        }
-        if (rt.gen_song.exchange(false)) {
-            GenParams p;
-            p.seed = rt.gen_seed.fetch_add(1);
-            std::lock_guard<std::mutex> lock(rt.mu);
-            generate_song(rt.seq, p);
-            rt.seq.reload_current();
-        }
     } else {
         rt.cmd_acc.store(false);
         rt.cmd_sli.store(false);
         rt.cmd_rst.store(false);
-        rt.gen_roll.store(false);
-        rt.gen_song.store(false);
+    }
+
+    // Generative engine (works from any page; keypad * / / use these).
+    if (rt.gen_roll.exchange(false)) {
+        GenParams p;
+        p.seed = rt.gen_seed.fetch_add(1);
+        p.mode = 0;
+        std::lock_guard<std::mutex> lock(rt.mu);
+        generate_pattern(rt.seq, rt.seq.pattern, p);
+        rt.seq.reload_current();
+    }
+    if (rt.gen_song.exchange(false)) {
+        GenParams p;
+        p.seed = rt.gen_seed.fetch_add(1);
+        std::lock_guard<std::mutex> lock(rt.mu);
+        generate_song(rt.seq, p);
+        rt.seq.reload_current();
     }
 }
 
@@ -622,6 +622,13 @@ int run_target(Runtime& rt) {
     std::thread audio_thread([&] { audio.run(rt); });
     std::thread midi_thread([&] { run_midi(rt); });
 
+    // USB numeric keypad controller (optional; env ATOM_KEYPAD / auto scan).
+    KeypadTarget kt{&rt.selected, &rt.play, &rt.inc, &rt.dec, &rt.page,
+                     &rt.pat_set, &rt.gen_roll, &rt.gen_song, &rt.base_bpm};
+    std::thread kpad_thread([&] {
+        keypad_run(kt, std::getenv("ATOM_KEYPAD"), rt.quit);
+    });
+
     // Free-run on the internal clock unless an external one is active.
     auto last_ui = std::chrono::steady_clock::now();
     auto last_tick = std::chrono::steady_clock::now();
@@ -659,6 +666,7 @@ int run_target(Runtime& rt) {
     }
     midi_thread.join();
     audio_thread.join();
+    kpad_thread.join();
     save_bank(rt);
     return 0;
 }

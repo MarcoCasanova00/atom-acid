@@ -61,6 +61,27 @@ patterns, CC 79/80 for PPQN/clock mode, plus the bank file and MIDI import.
 Keyboard input is wired via the future VT input layer (currently the target
 runs headless; control over MIDI is available now).
 
+## USB numeric keypad
+
+Plug in a USB number pad — Linux sees it as a standard HID keyboard, and the
+instrument reads it directly from `/dev/input` (no X11, no drivers). Auto-
+detected, or force it with `ATOM_KEYPAD=/dev/input/eventN`.
+
+| Key | Action |
+|---|---|
+| `1`–`8` | select pattern 1–8 |
+| `9` / `.` | cycle the selected knob (CUT→RES→DEC→DRV→ACC) |
+| `0` | tap tempo (BPM follows your taps) |
+| `+` / `-` | turn the selected knob (hold for autorepeat) |
+| `*` | roll a generated pattern (G) |
+| `/` | generate the 5-part arc (H) |
+| `Enter` | start / stop |
+| `NumLock` | switch page (STEP→PARAM→CLOCK→SYS) |
+
+Everything lands on the same command path as the UI, so no DSP or sequencer
+changes were needed. The service runs as root, so no extra permissions are
+required; for non-root runs, add your user to the `input` group.
+
 ## Generative patterns (Hypnotik-style)
 
 `G` and `H` run the built-in generative engine — a portable re-implementation
