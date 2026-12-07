@@ -258,4 +258,99 @@ inline int import_midi_dir(Sequencer& seq) {
     return imported;
 }
 
+// Append a MIDI variable-length quantity.
+inline void vlq_append(std::vector<std::uint8_t>& v, std::uint32_t x) {
+    std::vector<std::uint8_t> tmp;
+    tmp.push_back(static_cast<std::uint8_t>(x & 0x7F));
+    x >>= 7;
+    while (x) {
+        tmp.insert(tmp.begin(), static_cast<std::uint8_t>(0x80 | (x & 0x7F)));
+        x >>= 7;
+    }
+    v.insert(v.end(), tmp.begin(), tmp.end());
+}
+
+// Write a 16-step pattern as a standard MIDI file (format 0, PPQ 96) with
+// TRUE legato semantics: a step flagged `slide` means the previous note's
+// gate extends past this note's onset (overlap), which is how 303-family
+// synths and tools represent portamento/slide. Re-importing the file with
+// import_midi_pattern() recovers the slide flags.
+inline bool write_pattern_midi(const std::string& path, const Step steps[16],
+                               int root = 36) {
+    constexpr int kStepTicks = 24;
+    struct Note { int tick_on, tick_off, pitch, vel; };
+    std::vector<Note> notes;
+
+    for (int i = 0; i < Sequencer::kSteps; ++i) {
+        const Step& s = steps[i];
+        if (s.rest) continue;
+        const int pitch = root + s.note;
+        if (pitch < 0 || pitch > 127) continue;
+        notes.push_back({i * kStepTicks, i * kStepTicks + 22,
+                         pitch, s.accent ? 124 : 95});
+    }
+
+    // Legato pass: if step i is a slide, stretch note i-1 over its onset.
+    for (int i = 1; i < Sequencer::kSteps; ++i) {
+        if (!steps[i].slide) continue;
+        for (auto& n : notes) {
+            if (n.tick_off == i * kStepTicks - 2 && n.tick_on == (i - 1) * kStepTicks)
+                n.tick_off = i * kStepTicks + 10;
+        }
+    }
+    if (notes.empty()) return false;
+
+    std::vector<std::uint8_t> track;
+    vlq_append(track, 0);
+    track.insert(track.end(), {0xFF, 0x51, 0x03, 0x07, 0xA1, 0x20});
+    vlq_append(track, 0);
+    track.insert(track.end(), {0xFF, 0x58, 0x04, 0x04, 0x02, 0x18, 0x08});
+
+    // event list sorted by time, on before off at same tick
+    struct Ev { int t; int type; int pitch; int vel; };
+    std::vector<Ev> evs;
+    for (const auto& n : notes) {
+        evs.push_back({n.tick_on, 0x90, n.pitch, n.vel});
+        evs.push_back({n.tick_off, 0x80, n.pitch, 0x40});
+    }
+    std::sort(evs.begin(), evs.end(), [](const Ev& a, const Ev& b) {
+        if (a.t != b.t) return a.t < b.t;
+        return a.type < b.type; // on (0x90) before off
+    });
+    int last = 0;
+    for (const auto& e : evs) {
+        vlq_append(track, static_cast<std::uint32_t>(e.t - last));
+        track.push_back(static_cast<std::uint8_t>(e.type));
+        track.push_back(static_cast<std::uint8_t>(e.pitch));
+        track.push_back(static_cast<std::uint8_t>(e.vel));
+        last = e.t;
+    }
+    vlq_append(track, 0);
+    track.insert(track.end(), {0xFF, 0x2F, 0x00});
+
+    std::vector<std::uint8_t> out;
+    out.insert(out.end(), {'M', 'T', 'h', 'd'});
+    const std::uint32_t hdr_len = 6;
+    out.push_back(static_cast<std::uint8_t>((hdr_len >> 24) & 0xFF));
+    out.push_back(static_cast<std::uint8_t>((hdr_len >> 16) & 0xFF));
+    out.push_back(static_cast<std::uint8_t>((hdr_len >> 8) & 0xFF));
+    out.push_back(static_cast<std::uint8_t>(hdr_len & 0xFF));
+    out.push_back(0); out.push_back(0); // format 0
+    out.push_back(0); out.push_back(1); // 1 track
+    out.push_back(0); out.push_back(96); // PPQ
+    out.insert(out.end(), {'M', 'T', 'r', 'k'});
+    const std::uint32_t trk_len = static_cast<std::uint32_t>(track.size());
+    out.push_back(static_cast<std::uint8_t>((trk_len >> 24) & 0xFF));
+    out.push_back(static_cast<std::uint8_t>((trk_len >> 16) & 0xFF));
+    out.push_back(static_cast<std::uint8_t>((trk_len >> 8) & 0xFF));
+    out.push_back(static_cast<std::uint8_t>(trk_len & 0xFF));
+    out.insert(out.end(), track.begin(), track.end());
+
+    std::FILE* f = std::fopen(path.c_str(), "wb");
+    if (!f) return false;
+    const bool ok = std::fwrite(out.data(), 1, out.size(), f) == out.size();
+    std::fclose(f);
+    return ok;
+}
+
 } // namespace acid

@@ -36,4 +36,8 @@ test:
 clean:
 	rm -rf build
 
-.PHONY: all test clean
+.PHONY: all test check clean
+
+# Full project check: build, keypad mapping, MIDI legato round-trip.
+check:
+	sh tests/check.sh

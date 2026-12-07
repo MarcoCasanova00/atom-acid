@@ -156,6 +156,13 @@ into pattern slots 1..8 (first file → PTN 1, etc.):
 - Pitch → root-relative semitone (C2 = 36); velocity ≥ 100 → accent
 - Overlapping notes → slide (legato); empty steps become rests
 
+**Real legato in export.** Every MIDI the project writes (seeds, AZS
+conversions) encodes slides the 303 way: the previous note's gate is held
+past the next note's onset (overlap). Synths with portamento/slide (or the
+app itself, on re-import) interpret that as a true pitch glide — the basis of
+mental/French tekno tribe lines. `make check` verifies the round-trip
+(slides survive export → import).
+
 Example:
 
 ```sh
@@ -261,12 +268,30 @@ the OpenRB-338 project, without copying their sources.
 - No panel/keyboard reaction (target build): that input layer is not wired
   yet — control via MIDI CC/Program Change or the bank file.
 
+## Verification
+
+```sh
+make check
+```
+
+Builds the sim, renders the test WAV/PPM, runs the USB keypad mapping tests,
+and verifies the MIDI legato round-trip (slides survive export → import).
+The i686 ALSA target is checked by building with the extracted 32-bit
+sysroot (see earlier notes) — run it on the Atom's own toolchain for the
+final confirmation.
+
 ## Layout
 
 ```
 src/dsp.hpp        voice: envelopes, ladder filter, overdrive
 src/sequencer.hpp  16-step patterns, PPQN/clock modes, bank data
 src/ui.hpp         amber canvas, 5x7 font, framebuffer + PPM backends, pages
+src/midi.hpp       SMF import + real-legato SMF writer
+src/generator.hpp  Hypnotik-style generative engine
+src/input.hpp      USB keypad controller (evdev)
 src/main.cpp       runtime, ALSA audio, ALSA sequencer clock, bank persistence
+tools/             render_screens, make_seed_midi, sqs2midi converters
+midi/              shipped seed patterns + AZS TD-3 conversions
+tests/             check.sh (full project verification)
 deploy/            runit service, systemd unit, installer
 ```
