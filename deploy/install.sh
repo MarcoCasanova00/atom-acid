@@ -1,0 +1,38 @@
+#!/bin/sh
+# Install atom-acid on the target box and make it start at boot.
+# Void Linux (runit) by default; detects systemd if that is what runs PID 1.
+set -eu
+
+cd "$(dirname "$0")/.."
+
+if [ ! -e /dev/fb0 ]; then
+    echo "warning: /dev/fb0 not present; install on the Atom, not on this host" >&2
+fi
+
+echo "== building (ALSA target)"
+make USE_ALSA=1
+
+echo "== installing binary"
+install -d /usr/local/bin
+install -m 0755 build/atom-acid /usr/local/bin/atom-acid
+
+if [ -d /etc/sv ] && [ -d /var/service ]; then
+    echo "== installing runit service"
+    install -d /etc/sv/atom-acid
+    install -m 0755 deploy/atom-acid-run /etc/sv/atom-acid/run
+    # The instrument owns VT1, so retire the getty there (tty2..tty6 stay).
+    sv down agetty-tty1 2>/dev/null || true
+    rm -f /var/service/agetty-tty1
+    ln -sfn /etc/sv/atom-acid /var/service/atom-acid
+    sv up atom-acid 2>/dev/null || true
+    echo "installed. Reboot, or run: sv restart atom-acid"
+elif [ -d /etc/systemd/system ]; then
+    echo "== installing systemd unit"
+    install -m 0644 deploy/atom-acid.service /etc/systemd/system/atom-acid.service
+    systemctl disable --now getty@tty1.service 2>/dev/null || true
+    systemctl daemon-reload
+    systemctl enable --now atom-acid.service
+    echo "installed. Reboot, or run: systemctl restart atom-acid"
+else
+    echo "no runit or systemd found; binary installed, start it yourself" >&2
+fi

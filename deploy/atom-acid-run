@@ -1,0 +1,24 @@
+#!/bin/sh
+# Boot-to-instrument service for Void Linux / runit.
+# The instrument owns VT1 and draws straight to /dev/fb0.
+exec 2>&1
+
+i=0
+while [ ! -e /dev/fb0 ] && [ "$i" -lt 50 ]; do
+    sleep 0.2
+    i=$((i + 1))
+done
+
+i=0
+while [ ! -e /dev/snd/controlC0 ] && [ "$i" -lt 50 ]; do
+    sleep 0.2
+    i=$((i + 1))
+done
+
+# Hide the text cursor, stop the console blanking, and run on tty1.
+exec sh -c '
+    exec </dev/tty1 >/dev/tty1 2>/dev/tty1
+    setterm -cursor off -blank 0 2>/dev/null || true
+    dmesg -n 1 2>/dev/null || true
+    exec /usr/local/bin/atom-acid
+'

@@ -1,0 +1,20 @@
+[Unit]
+Description=Atom Acid boot-to-instrument
+After=sound.target
+Wants=sound.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/atom-acid
+StandardInput=tty
+StandardOutput=tty
+StandardError=tty
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+Restart=always
+RestartSec=1
+User=root
+
+[Install]
+WantedBy=multi-user.target
