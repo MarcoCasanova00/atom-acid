@@ -309,27 +309,27 @@ inline void draw_screen(Canvas& c, const Sequencer& seq, const ViewState& vs) {
     // ---- header strip ----
     c.rect(0, 0, W, 30, 1);
     c.text(8, 8, "ATOM ACID", 3, 2);
-    c.text(320, 12, vs.external ? "FM1 CLK" : "INT CLK", 4, 1);
-    c.text(400, 12, seq.running() ? "PLAY" : "STOP", 3, 1);
+    c.text(300, 7, vs.external ? "FM1 CLK" : "INT CLK", 4, 2);
+    c.text(404, 7, seq.running() ? "PLAY" : "STOP", 3, 2);
     const std::string ptn = "PTN " + std::to_string(seq.pattern + 1) + "/" +
                             std::to_string(Sequencer::kPatterns) + "  " +
                             seq.pattern_name();
-    c.text(480, 12, ptn.c_str(), vs.page == 1 ? 4 : 2, 1);
+    c.text(500, 11, ptn.c_str(), vs.page == 1 ? 4 : 2, 1);
     c.rect(0, 30, W, 2, 5);
 
     // ---- central dial ----
-    const int cx = 255, cy = 252, R = 175;
-    draw_disc(c, cx, cy, R + 6, 1);                    // halo panel
-    draw_ring_seg(c, cx, cy, R - 2, R + 3, 0, 360, 5); // outer trough
-    draw_ring_seg(c, cx, cy, 96, 101, 0, 360, 5);      // inner groove
+    const int cx = 250, cy = 224, R = 150;
+    draw_disc(c, cx, cy, R + 12, 1);                   // halo panel
+    draw_ring_seg(c, cx, cy, R - 4, R + 2, 0, 360, 5); // outer trough
+    draw_ring_seg(c, cx, cy, 92, 97, 0, 360, 5);       // inner groove
     for (int i = 0; i < 8; ++i)                        // orb ticks
-        draw_tick(c, cx, cy, 84, 96, static_cast<double>(i) * 45.0, 6);
+        draw_tick(c, cx, cy, 80, 92, static_cast<double>(i) * 45.0, 6);
 
     // step ring: inner band = steps 0-7, outer band = steps 8-15
     for (int i = 0; i < Sequencer::kSteps; ++i) {
         const bool outer = i >= 8;
-        const int r0 = outer ? 150 : 118;
-        const int r1 = outer ? 172 : 146;
+        const int r0 = outer ? 138 : 108;
+        const int r1 = outer ? 160 : 134;
         const double a0 = -90.0 + static_cast<double>(i) * 22.5;
         const double a1 = a0 + 21.0;
         const Step& s = seq.step(i);
@@ -340,55 +340,55 @@ inline void draw_screen(Canvas& c, const Sequencer& seq, const ViewState& vs) {
             draw_ring_seg(c, cx, cy, rs, rs + 3, a0 + 2, a1 - 2, 7);
         }
         if (i == seq.current_step())                    // current step glow
-            draw_ring_seg(c, cx, cy, r1 + 4, r1 + 8, a0 - 1, a1 + 1, 4);
+            draw_ring_seg(c, cx, cy, r1 + 3, r1 + 7, a0 - 1, a1 + 1, 4);
         if (vs.page == 1 && i == vs.sel_pad)            // editor selection
             draw_ring_seg(c, cx, cy, r0 - 5, r0 - 1, a0 - 1, a1 + 1, 4);
     }
 
     // center hub
-    draw_disc(c, cx, cy, 76, 0);
-    draw_ring_seg(c, cx, cy, 76, 81, 0, 360, 6);
-    c.text(cx - 52, cy - 40, seq.pattern_name(), 3, 2);
+    draw_disc(c, cx, cy, 70, 0);
+    draw_ring_seg(c, cx, cy, 70, 75, 0, 360, 6);
+    c.text(cx - 52, cy - 38, seq.pattern_name(), 3, 2);
     const std::string ptn_c = "PTN " + std::to_string(seq.pattern + 1);
-    c.text(cx - 40, cy - 16, ptn_c.c_str(), 4, 1);
+    c.text(cx - 44, cy - 16, ptn_c.c_str(), 4, 2);
     const char* hint[4] = {"KNOBS BELOW", "STEP EDIT: MOVE/EDIT",
                             "GAUGES RIGHT", "BANK OK"};
-    c.text(cx - 64, cy + 6, hint[vs.page & 3], 2, 1);
+    c.text(cx - 64, cy + 8, hint[vs.page & 3], 2, 2);
     const std::string rt = note_label(static_cast<int>(seq.knobs.root_note));
-    c.text(cx - 24, cy + 30, rt.c_str(), 6, 1);
+    c.text(cx - 24, cy + 36, rt.c_str(), 6, 2);
 
     // ---- right gauge stack: BPM / MODE / PPQN ----
     const int gx = 676;
-    const int ga = 110;
+    const int ga = 100;
     auto gauge = [&](int gy, const char* label, double frac, std::string txt) {
         draw_ring_seg(c, gx, gy, 26, 34, 0, 360, 5);
         draw_ring_seg(c, gx, gy, 27, 33, 135, 135 + 270.0 * frac, 3);
         draw_ring_seg(c, gx, gy, 24, 26, 0, 360, 6);
-        c.text(gx - 22, gy - 4, txt.c_str(), 4, 1);
-        c.text(gx - 20, gy + 16, label, 2, 1);
+        c.text(gx - 30, gy - 5, txt.c_str(), 4, 2);
+        c.text(gx - 20, gy + 18, label, 2, 2);
     };
     const float bpmf = vs.external ? vs.bpm : vs.set_bpm;
     gauge(ga, "BPM", std::clamp((bpmf - 40.0f) / 260.0f, 0.0f, 1.0f),
           pad_num(bpmf, 5, 1));
     const int mode = seq.clock_mode & 3;
     {
-        const int gy = ga + 120;
+        const int gy = ga + 116;
         draw_ring_seg(c, gx, gy, 26, 34, 0, 360, 5);
         for (int m = 0; m < 3; ++m)
             draw_ring_seg(c, gx, gy, 27, 33, 120 * m, 120 * m + 114,
                           m == mode ? 3 : 2);
-        c.text(gx - 20, gy - 4, (mode == 0 ? "AUTO" : mode == 1 ? "INT" : "EXT"),
-               4, 1);
-        c.text(gx - 24, gy + 16, "MODE", 2, 1);
+        c.text(gx - 28, gy - 5, (mode == 0 ? "AUTO" : mode == 1 ? "INT" : "EXT"),
+               4, 2);
+        c.text(gx - 24, gy + 18, "MODE", 2, 2);
     }
     {
-        const int gy = ga + 240;
+        const int gy = ga + 232;
         const float qfrac = vs.ppqn >= 96 ? 1.0f : (vs.ppqn >= 48 ? 0.5f : 0.25f);
         gauge(gy, "PPQN", qfrac, std::to_string(vs.ppqn));
     }
 
     // ---- bottom knob wheels: CUT RES DEC DRV ACC ----
-    const int ky = 428;
+    const int ky = 426;
     const char* kn[5] = {"CUT", "RES", "DEC", "DRV", "ACC"};
     const float kv[5] = {
         seq.knobs.cutoff / 8000.0f, seq.knobs.resonance,
@@ -407,15 +407,14 @@ inline void draw_screen(Canvas& c, const Sequencer& seq, const ViewState& vs) {
         draw_ring_seg(c, kx, ky, 16, 24, 0, 360, 2);
         draw_ring_seg(c, kx, ky, 17, 23, 135, 135 + 270.0 * kv[i],
                       sel ? 3 : 6);
-        c.text(kx - 9, ky - 4, val[i], sel ? 4 : 3, 1);
-        c.text(kx - 12, ky + 20, kn[i], sel ? 4 : 2, 1);
+        c.text(kx - 9, ky - 5, val[i], sel ? 4 : 3, 1);
+        c.text(kx - 13, ky + 22, kn[i], sel ? 4 : 2, 2);
     }
 
     // ---- footer hints ----
-    c.rect(0, H - 22, W, 2, 5);
-    c.text(8, H - 16, "F1-F4 PAGES · SPACE PLAY · A/L/R ACC/SLI/RST", 2, 1);
-    c.text(430, H - 16, "G ROLL · H SONG", 2, 1);
-    c.text(616, H - 16,
+    c.rect(0, H - 16, W, 2, 5);
+    c.text(8, H - 14, "F1-F4 PAGES · SPACE PLAY · A/L/R ACC/SLI/RST · G/H GEN", 2, 1);
+    c.text(590, H - 14,
            vs.clock_ok ? (vs.external ? "CLK FM1" : "CLK INT") : "NO CLK",
            vs.clock_ok ? 3 : 2, 1);
 }
