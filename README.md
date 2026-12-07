@@ -145,11 +145,14 @@ shows in the footer (`PTN n/8 NAME`), on every page.
 
 ## FM-1 clock
 
-FM-FAM firmware exposes a class-compliant USB MIDI device. On the FM-1 set:
+FM-FAM firmware exposes a class-compliant USB MIDI device. On the FM-1 set
+(settings mode, ENV page 2 — “MIDI: clock and sync”):
 
-- ENV page 2, `K2 CLOCK OUT = ON`
-- `K1 CLOCK IN` off (unless you want the Atom to drive the FM-1)
-- page 1 USB audio may be off; only MIDI is used
+- **K2 CLOCK OUT = ON** — this is the only required change; it sends clock,
+  start and stop over USB (Mode knob 1 (K1) CLOCK IN stays off unless you want
+  the Atom to drive the FM-1. Page 1 USB audio may be off (MIDI still flows).
+- FM-FAM autosaves ~1.5 s after your last change while the sequencer is
+  stopped: set it, stop, wait, done. No save key needed.
 
 Verify on the Atom:
 
