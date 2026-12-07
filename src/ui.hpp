@@ -315,6 +315,14 @@ inline void draw_screen(Canvas& c, const Sequencer& seq, const ViewState& vs) {
                             std::to_string(Sequencer::kPatterns) + "  " +
                             seq.pattern_name();
     c.text(500, 11, ptn.c_str(), vs.page == 1 ? 4 : 2, 1);
+    // page chip: filled amber for the active page (visible focus state)
+    const char* pages[4] = {"STEP", "PARAM", "CLOCK", "SYS"};
+    for (int i = 0; i < 4; ++i) {
+        const int px = 590 + i * 46;
+        const bool act = vs.page == i;
+        c.rect(px, 8, 42, 16, act ? 3 : 1);
+        c.text(px + (act ? 8 : 12), 11, pages[i], act ? 0 : 2, 1);
+    }
     c.rect(0, 30, W, 2, 5);
 
     // ---- central dial ----
@@ -370,6 +378,8 @@ inline void draw_screen(Canvas& c, const Sequencer& seq, const ViewState& vs) {
     const float bpmf = vs.external ? vs.bpm : vs.set_bpm;
     gauge(ga, "BPM", std::clamp((bpmf - 40.0f) / 260.0f, 0.0f, 1.0f),
           pad_num(bpmf, 5, 1));
+    if (vs.page == 2) // CLOCK focus: cream outline on the gauge stack
+        draw_ring_seg(c, gx, ga, 36, 38, 0, 360, 4);
     const int mode = seq.clock_mode & 3;
     {
         const int gy = ga + 116;
