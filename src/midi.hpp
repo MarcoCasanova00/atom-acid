@@ -178,7 +178,7 @@ inline bool import_midi_pattern(const std::uint8_t* data, std::size_t len,
             }
             const int root = 36; // C2
             s.note = static_cast<std::uint8_t>(
-                std::clamp(best_pitch - root, -12, 36));
+                std::clamp(best_pitch - root, 0, 36));
             s.accent = best_vel >= 100;
             s.slide = slide_st[i];
         }

@@ -63,7 +63,11 @@ public:
 
     // Direct access for the pattern bank (all 8 patterns, not just the active one).
     const Step& bank_step(int pat, int i) const { return kBank[pat & 7][i & 15]; }
-    void set_bank_step(int pat, int i, const Step& s) { kBank[pat & 7][i & 15] = s; }
+    void set_bank_step(int pat, int i, const Step& s) {
+        Step n = s;
+        n.note = std::min<std::uint8_t>(s.note, 36); // keep in-range
+        kBank[pat & 7][i & 15] = n;
+    }
 
     void set_step(int i, const Step& s) {
         steps_[i] = s;
