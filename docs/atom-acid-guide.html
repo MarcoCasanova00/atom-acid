@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Atom Acid — User Guide</title>
+<style>
+  :root {
+    --bg:#0e0d0a; --panel:#17140f; --line:#5d4a1f;
+    --amber:#ffb000; --amber2:#ffd36a; --dim:#b9a06a;
+    --red:#ff5b47; --green:#8fd14f; --cyan:#63d7d1;
+    --text:#f3e6c8; --key:#262016; --keyedge:#7a6028;
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; background:#080705; color:var(--text);
+    font:16px/1.55 "DejaVu Sans", system-ui, sans-serif; }
+  .page { max-width:1180px; margin:0 auto; padding:32px 28px 60px; }
+  header { border:1px solid var(--line); background:linear-gradient(180deg,#1c170f,#0e0d0a);
+    padding:26px 28px; border-radius:14px; }
+  header h1 { margin:0 0 4px; color:var(--amber); font-size:34px;
+    letter-spacing:1.5px; text-transform:uppercase; }
+  header .sub { color:var(--dim); }
+  h2 { color:var(--amber); font-size:22px; margin:42px 0 12px; padding-bottom:7px;
+    border-bottom:1px solid var(--line); letter-spacing:.6px; text-transform:uppercase; }
+  h3 { color:var(--amber2); font-size:17px; margin:26px 0 8px; }
+  code,kbd { font-family:"DejaVu Sans Mono",monospace; font-size:13px;
+    background:#211b12; border:1px solid #4a3b1a; border-radius:5px; padding:1px 6px;
+    color:var(--amber2); white-space:nowrap; }
+  table { width:100%; border-collapse:collapse; margin:12px 0 6px; font-size:14px; }
+  th,td { text-align:left; vertical-align:top; padding:9px 10px; border-bottom:1px solid #2e2514; }
+  th { color:var(--amber2); font-size:12px; letter-spacing:.8px; text-transform:uppercase; }
+  tr:nth-child(even) td { background:#14110c; }
+  td:first-child { white-space:nowrap; }
+  .note { border-left:3px solid var(--amber); background:#1b160e; padding:12px 14px;
+    border-radius:0 8px 8px 0; margin:14px 0; }
+  .ok { border-left-color:var(--green); }
+  .warn { border-left-color:var(--red); }
+  img.screen { width:100%; border:1px solid var(--line); border-radius:12px; background:#000; }
+  .kbdrow { display:flex; flex-wrap:wrap; gap:6px; margin:8px 0; }
+  .pill { display:inline-block; padding:3px 9px; border-radius:999px;
+    border:1px solid var(--line); color:var(--amber2); font-size:12px; }
+  .two { display:grid; grid-template-columns:1fr 1fr; gap:20px; }
+  @media (max-width:760px){ .two{ grid-template-columns:1fr; } }
+  ul,ol { margin:8px 0 8px 22px; }
+  @page { size:A4; margin:12mm; }
+  @media print { body{ background:#fff; color:#111; } header,.panel{ background:#fff!important; border-color:#999; }
+    h2,h3{ color:#111!important; } th{ color:#111!important; }
+    code,kbd{ color:#111!important; background:#eee!important; }
+    .note{ background:#f6f6f6; color:#111!important; } }
+</style>
+</head>
+<body><div class="page">
+
+<header>
+  <h1>Atom Acid</h1>
+  <div class="sub">A boot-to-instrument acid machine — 176 patterns, full-length MIDI, and a voice that can wail.</div>
+</header>
+
+<h2>1. Overview</h2>
+<p>Atom Acid is a dedicated hardware synth that boots straight into a playable
+instrument. It plays <b>176 patterns</b> across 11 banks (A–K), imports
+<b>full-length MIDI</b> songs, and shapes a dark, sustaining acid voice with
+echo and reverb. Everything is controlled from a USB keypad.</p>
+<p><code>Nothing else is needed</code> — it owns the screen and keyboard on boot.</p>
+
+<img class="screen" src="guide.png" alt="Atom Acid main screen">
+
+<h2>2. The keypad</h2>
+<p>The Dareu LK22 keypad is the control surface. <b>NumLock must be ON.</b></p>
+
+<h3>Numpad</h3>
+<table>
+  <tr><th>Key</th><th>Action</th></tr>
+  <tr><td><kbd>KP1</kbd>–<kbd>KP8</kbd></td><td>Select slot 1–8 in the current bank</td></tr>
+  <tr><td><kbd>KP9</kbd> / <kbd>.</kbd></td><td>Cursor: knob (PARAM) or step (STEP)</td></tr>
+  <tr><td><kbd>0</kbd></td><td>Tap tempo (or REST on STEP)</td></tr>
+  <tr><td><kbd>+</kbd> / <kbd>−</kbd></td><td>Turn selected control</td></tr>
+  <tr><td><kbd>*</kbd></td><td>PARAM: roll pattern · STEP: slide · CLOCK: PPQN</td></tr>
+  <tr><td><kbd>/</kbd></td><td>PARAM: song arc · STEP: accent · CLOCK: clock source</td></tr>
+  <tr><td><kbd>Enter</kbd></td><td>Start / stop</td></tr>
+  <tr><td><kbd>NumLock</kbd></td><td>Cycle pages (PARAM→STEP→CLOCK→SYS)</td></tr>
+</table>
+
+<h3>Top row</h3>
+<table>
+  <tr><th>Key</th><th>Action</th></tr>
+  <tr><td><kbd>Paste</kbd> (Ctrl+V)</td><td>Next bank (A→B→…→K)</td></tr>
+  <tr><td><kbd>Copy</kbd> (Ctrl+C)</td><td>Previous bank</td></tr>
+  <tr><td><kbd>Cut</kbd> (Ctrl+X)</td><td>Flip slots 1–8 ↔ 9–16</td></tr>
+  <tr><td><kbd>Backspace</kbd></td><td>PANIC — stop + release voice</td></tr>
+</table>
+
+<div class="note ok"><b>To reach all 176 patterns:</b>
+<kbd>KP1–8</kbd> = slots 1–8 · <kbd>Cut</kbd> then <kbd>KP1–8</kbd> = slots 9–16 ·
+<kbd>Paste</kbd> = next bank. The top bar shows the current slot.</div>
+
+<h2>3. Pages</h2>
+<table>
+  <tr><th>Page</th><th>Edits</th></tr>
+  <tr><td><b>PARAM</b></td><td>CUT, RES, DEC, DRV, ACC, OCT (octave)</td></tr>
+  <tr><td><b>STEP</b></td><td>Current pattern: note, slide, accent, rest</td></tr>
+  <tr><td><b>CLOCK</b></td><td>Source (AUTO/INT/EXT), PPQN, BPM</td></tr>
+  <tr><td><b>SYS</b></td><td>Read-only info</td></tr>
+</table>
+
+<h2>4. The sound</h2>
+<ul>
+  <li><b>Voice:</b> saw/square/triangle + sub-octave through a 4-pole ladder filter.</li>
+  <li><b>Analog drift:</b> slow pitch/filter wander so it never sounds static.</li>
+  <li><b>Siren LFO:</b> a slow pitch sway for the singing "wail".</li>
+  <li><b>Drive:</b> transistor overdrive + tone low-pass.</li>
+  <li><b>Echo + reverb:</b> tape echo and a dark room; reverb depth via hold-<kbd>0</kbd>.</li>
+  <li><b>Legato:</b> ON by default — notes are held and glide. CC 81 &lt; 64 = per-step plucks.</li>
+</ul>
+<div class="note">For a brighter, squelchy TB bite, raise <b>CUT</b> and <b>RES</b> on PARAM.</div>
+
+<h2>5. MIDI import</h2>
+<p>Drop <code>.mid</code> files into <code>/var/lib/atom-acid/midi/</code>.
+On boot each file becomes <b>one full-length pattern</b> (A01, A02, …). The
+file's tempo, gate (note length), velocity, and slides (overlap or pitch-bend)
+are all captured. Remaining empty slots become generative patterns.</p>
+
+<h2>6. The generative bank</h2>
+<table>
+  <tr><th>Genre</th><th>Character</th></tr>
+  <tr><td>Hardtekk</td><td>Dense, driving</td></tr>
+  <tr><td>Tekno</td><td>Rolling, syncopated</td></tr>
+  <tr><td>Tribe</td><td>Hypnotic, off-beat</td></tr>
+  <tr><td>Mental</td><td>Sparse, eerie</td></tr>
+  <tr><td><b>WAIL</b></td><td><b>Predominant</b> — long sustained siren/horn cries</td></tr>
+</table>
+
+<h2>7. MIDI CC</h2>
+<table>
+  <tr><th>CC</th><th>Parameter</th></tr>
+  <tr><td>74</td><td>Filter cutoff</td></tr>
+  <tr><td>71</td><td>Resonance</td></tr>
+  <tr><td>70</td><td>Filter decay</td></tr>
+  <tr><td>76</td><td>Drive</td></tr>
+  <tr><td>77</td><td>Accent</td></tr>
+  <tr><td>80</td><td>Clock source (0 AUTO, 1 INT, 2 EXT)</td></tr>
+  <tr><td>81</td><td>Legato on/off</td></tr>
+  <tr><td>82</td><td>Bank A–K</td></tr>
+  <tr><td>Program Change</td><td>Absolute pattern 0–175</td></tr>
+</table>
+
+<h2>8. Troubleshooting</h2>
+<table>
+  <tr><th>Symptom</th><th>Fix</th></tr>
+  <tr><td>Keypad does nothing</td><td>NumLock ON; replug; check <code>ATOM_KEYPAD</code></td></tr>
+  <tr><td>No sound</td><td><kbd>Enter</kbd> to start; check pattern; check audio</td></tr>
+  <tr><td>Drones on EXT clock</td><td>CLOCK page → INT</td></tr>
+  <tr><td>Too dull</td><td>Raise CUT / RES</td></tr>
+  <tr><td>Wrong tempo</td><td>File's tempo is used; adjust BPM on CLOCK</td></tr>
+</table>
+
+<div class="footer" style="margin-top:46px;color:#7e6d49;font-size:12px;text-align:center">
+  Atom Acid · User Guide
+</div>
+
+</div></body></html>
