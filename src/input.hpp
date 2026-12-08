@@ -60,6 +60,7 @@ struct KeypadTarget {
     std::atomic<bool>* cmd_acc = nullptr;
     std::atomic<bool>* cmd_sli = nullptr;
     std::atomic<bool>* cmd_rst = nullptr;
+    std::atomic<int>* rev_depth = nullptr;   // 00 key: cycle reverb depth
 };
 
 inline void keypad_key(KeypadTarget& t, std::uint16_t code, int value) {
@@ -97,6 +98,19 @@ inline void keypad_key(KeypadTarget& t, std::uint16_t code, int value) {
     case KEY_KP0: { // REST on STEP page, tap tempo elsewhere
         if (page == 1) {
             if (t.cmd_rst) t.cmd_rst->store(true);
+            break;
+        }
+        // Hold 0 (~autorepeat) on PARAM/CLOCK/SYS cycles reverb depth so every
+        // key earns its place: 0 short tap = tempo, hold = reverb.
+        if (value == 2 && t.rev_depth) {
+            static auto last_cycle = std::chrono::steady_clock::time_point{};
+            static bool first = true;
+            const auto now = std::chrono::steady_clock::now();
+            if (first || now - last_cycle > std::chrono::milliseconds(350)) {
+                t.rev_depth->store((t.rev_depth->load() + 1) % 3);
+                last_cycle = now;
+                first = false;
+            }
             break;
         }
         static auto last = std::chrono::steady_clock::time_point{};

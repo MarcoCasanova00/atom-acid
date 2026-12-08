@@ -37,6 +37,7 @@ namespace {
 
 struct Runtime {
     Voice voice;
+    Fx fx;
     Sequencer seq;
     std::atomic<bool> quit{false};
     std::atomic<float> bpm{130.0f};     // measured tempo (external clock)
@@ -81,6 +82,8 @@ struct Runtime {
     // Peak output of the last rendered period: 0.000 means the DSP is silent.
     std::atomic<float> peak{0.0f};
     std::atomic<unsigned long long> rendered{0};
+    // Reverb depth cycled by the keypad's 00 key (0..3). Applies to fx.rev_mix.
+    std::atomic<int> rev_depth{1};
 
     Runtime() {
         gen_seed.store(static_cast<std::uint32_t>(std::time(nullptr)));
@@ -92,6 +95,11 @@ struct Runtime {
         if (const char* s = std::getenv("ATOM_ACCENT")) seq.knobs.accent = std::clamp(static_cast<float>(std::atof(s)), 0.0f, 1.0f);
         if (const char* s = std::getenv("ATOM_PRESAT")) voice.pre_sat = std::clamp(static_cast<float>(std::atof(s)), 0.0f, 2.0f);
         if (const char* s = std::getenv("ATOM_SQUARE")) voice.square_mix = std::clamp(static_cast<float>(std::atof(s)), 0.0f, 1.0f);
+        if (const char* s = std::getenv("ATOM_SIREN")) voice.siren_range_st = std::clamp(static_cast<float>(std::atof(s)), 0.0f, 24.0f);
+        if (const char* s = std::getenv("ATOM_SIREN_RATE")) voice.siren_rate_hz = std::clamp(static_cast<float>(std::atof(s)), 0.1f, 4.0f);
+        if (const char* s = std::getenv("ATOM_DETUNE")) voice.detune_ratio = 1.0f + std::clamp(static_cast<float>(std::atof(s)), 0.0f, 0.03f);
+        if (const char* s = std::getenv("ATOM_ECHO")) fx.echo_mix = std::clamp(static_cast<float>(std::atof(s)), 0.0f, 0.5f);
+        if (const char* s = std::getenv("ATOM_REVERB")) fx.rev_mix = std::clamp(static_cast<float>(std::atof(s)), 0.0f, 0.4f);
         seq.apply_knobs(voice);
         seq.start(voice);
     }
@@ -540,6 +548,10 @@ std::string bank_path() {
 [[maybe_unused]] int run_sim(int seconds, const char* wav_path, const char* ppm_path) {
     Runtime rt;
     constexpr int rate = 44100;
+    rt.voice.sample_rate = static_cast<float>(rate);
+    rt.voice.configure();
+    rt.fx.sample_rate = static_cast<float>(rate);
+    rt.fx.configure();
     const int total = rate * seconds;
     std::vector<std::int16_t> out;
     out.reserve(static_cast<std::size_t>(total) * 2);
@@ -552,7 +564,7 @@ std::string bank_path() {
             tick_left += static_cast<double>(rate) * 60.0 / (rt.base_bpm.load() * rt.ppqn.load());
             on_clock(rt, std::chrono::steady_clock::now());
         }
-        const float s = rt.voice.next();
+        const float s = rt.fx.next(rt.voice.next());
         const auto v = static_cast<std::int16_t>(std::clamp(s, -1.0f, 1.0f) * 32000.0f);
         out.push_back(v);
         out.push_back(v);
@@ -618,9 +630,12 @@ struct AlsaAudio {
 
     template <typename Sample>
     void render(Runtime& rt, std::vector<Sample>& buf, float scale) {
+        // Apply keypad-selected reverb depth (00 key) to the FX bus.
+        const float revm[3] = {0.26f, 0.38f, 0.52f};
+        rt.fx.rev_mix = revm[std::clamp(rt.rev_depth.load(), 0, 2)];
         float peak = 0.0f;
         for (int i = 0; i < period_; ++i) {
-            const float s = std::clamp(rt.voice.next(), -1.0f, 1.0f);
+            const float s = std::clamp(rt.fx.next(rt.voice.next()), -1.0f, 1.0f);
             peak = std::max(peak, std::abs(s));
             const auto v = static_cast<Sample>(s * scale);
             buf[static_cast<std::size_t>(i) * 2] = v;
@@ -1002,6 +1017,9 @@ int run_target(Runtime& rt) {
     {
         std::lock_guard<std::mutex> lock(rt.mu);
         rt.voice.sample_rate = static_cast<float>(audio.rate);
+        rt.voice.configure();
+        rt.fx.sample_rate = static_cast<float>(audio.rate);
+        rt.fx.configure();
         rt.seq.apply_knobs(rt.voice);
     }
     {
@@ -1020,7 +1038,7 @@ int run_target(Runtime& rt) {
                      &rt.sel_pad, &rt.pat_set, &rt.step_count, &rt.gen_roll, &rt.gen_song,
                      &rt.base_bpm, &rt.pat_delta, &rt.bank_delta, &rt.half_toggle,
                      &rt.panic, &rt.clock_mode, &rt.ppqn, &rt.cmd_acc, &rt.cmd_sli,
-                     &rt.cmd_rst};
+                     &rt.cmd_rst, &rt.rev_depth};
     std::thread kpad_thread([&] {
         keypad_run(kt, std::getenv("ATOM_KEYPAD"), rt.quit);
     });
@@ -1050,7 +1068,9 @@ int run_target(Runtime& rt) {
                 rt.seq.clock(rt.voice, rt.midi_held.load());
             }
         }
-        if (std::chrono::duration_cast<std::chrono::milliseconds>(now - last_ui).count() >= 1000) {
+        // Redraw fast enough that knob/step edits feel instant (60 Hz). The
+        // previous 1 s interval made keypad->dial changes feel laggy.
+        if (std::chrono::duration_cast<std::chrono::milliseconds>(now - last_ui).count() >= 60) {
             last_ui = now;
             // Snapshot under the lock, then draw outside it. Holding the audio
             // mutex through a full-screen redraw used to stall the synth.

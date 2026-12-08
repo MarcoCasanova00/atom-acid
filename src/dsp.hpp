@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <vector>
 
 namespace acid {
 
@@ -202,20 +203,25 @@ struct Voice {
     float slide_time_s = 0.070f;
     float slide_coeff = 0.0006f;
 
-    float cutoff_base = 1400.0f; // acid brightness kept, just a notch darker
-    float resonance = 0.70f;     // high = the 303 squelch/wah
-    float decay_s = 5.0f;        // long decay with a sustain floor = held notes
-    float drive = 2.0f;          // transistor grit for the acid bite
-    float accent_amount = 0.65f; // punchy accents, not over the top
-    float pre_sat = 1.25f;       // pre-filter transistor saturation (Moldetek flavor)
-    float square_mix = 0.24f;    // saw+square squelch core for acid
-    float tri_mix = 0.20f;       // a little triangle = subtle gloom, keeps bite
+    float cutoff_base = 1400.0f; // TB-style: resonant, squelchy
+    float resonance = 0.80f;     // high, near self-oscillation = the squelch
+    float decay_s = 4.0f;        // punchy acid decay
+    float drive = 1.7f;          // gentler grit, less harsh buzz
+    float accent_amount = 0.75f; // accents kick the filter, TB-style
+    float pre_sat = 0.9f;        // much gentler pre-filter saturation (de-buzz)
+    float square_mix = 0.18f;    // low square = far less arcade buzz
+    float tri_mix = 0.30f;       // triangle-forward: smooth, warm, round
+    float sub_mix = 0.12f;       // sub-octave body, restrained
     float velocity = 1.0f;
     bool accent = false;
 
     Env filter_env;
     Env amp_env;
     Ladder filter;
+    // Carnac-style analog drift: slow pitch + filter wander (control-rate,
+    // cheap) so held notes never sound static/flat.
+    float drift_depth = 1.35f;
+    float drift1_ = 0.0f, drift2_ = 0.0f, drift_f_ = 0.0f;
 
     void configure() {
         filter_env.sample_rate = sample_rate;
@@ -234,18 +240,20 @@ struct Voice {
         filter_env.release_s = 0.005f;
         amp_env.release_s = 0.01f;
         filter_env.attack_s = 0.002f; // TB-like fast pluck
-        filter_env.set_curve(0.65f);
-        amp_env.set_curve(0.55f);
+        filter_env.set_curve(0.7f);
+        amp_env.set_curve(0.6f);
         // Both envelopes sustain while the gate is open (a step, or a held
-        // MIDI key) instead of decaying to silence. The VCF still sweeps down
-        // from the accent/pluck, but it settles at a floor so long notes keep
-        // their brightness instead of closing to a dull thud.
+        // MIDI key). TB keeps a lower filter floor so the decay sweeps down but
+        // the squelch never quite dies; amp stays full-bodied.
         amp_env.hold = true;
-        amp_env.sustain_level = 0.70f;
+        amp_env.sustain_level = 0.72f;
         filter_env.hold = true;
-        filter_env.sustain_level = 0.34f;
+        // Lower filter floor = wider open->close sweep = more squelch.
+        filter_env.sustain_level = 0.16f;
         // Output drive normalisation: one tanh at setup instead of one per sample.
         drive_norm_ = 1.0f / fast_tanh(std::max(0.01f, drive));
+        // Tone low-pass coefficient (~2.6 kHz, sample-rate independent).
+        tone_coeff_ = 1.0f - std::exp(-2.0f * kPi * 2600.0f / std::max(sample_rate, 1.0f));
     }
 
     void note_on(float note, bool use_slide, bool use_accent) {
@@ -287,15 +295,55 @@ struct Voice {
             }
             inc_ = freq * inv_sr_;
         }
+        // Siren LFO: a smooth triangle wail sweeping over siren_range_st
+        // semitones (centered on the note). This is what makes it *sound like a
+        // distant siren* rather than a vibrato. Detune adds a second, slightly
+        // out-of-tune oscillator for that eerie chorused width.
+        float siren_mult = 1.0f;
+        if (siren_range_st > 0.05f) {
+            siren_phase += siren_rate_hz * inv_sr_;
+            if (siren_phase >= 1.0f) siren_phase -= 1.0f;
+            // Triangle in [-1, 1].
+            float tri = siren_phase < 0.5f ? 4.0f * siren_phase - 1.0f
+                                           : 3.0f - 4.0f * siren_phase;
+            siren_mult = std::pow(2.0f, (tri * siren_range_st * 0.5f) / 12.0f);
+        }
+        // Carnac-style drift: two slow random walks on pitch (a few cents) to
+        // de-flatten the tone.
+        if ((ctl_++ & 511) == 0) {
+            const float g = 0.9992f;
+            drift1_ = g * drift1_ + (rng_next() - 0.5f) * 0.0006f;
+            drift2_ = g * drift2_ + (rng_next() - 0.5f) * 0.0006f;
+            drift_f_ = g * drift_f_ + (rng_next() - 0.5f) * 0.004f;
+        }
+        const float drift_mult = 1.0f + drift_depth * (drift1_ + 0.5f * drift2_);
+        inc_ = freq * inv_sr_ * siren_mult * drift_mult;
+        const float inc_d = inc_ * detune_ratio;
+
         phase += inc_;
         if (phase >= 1.0f) phase -= 1.0f;
+        // Detuned second oscillator phase (same source, slightly off pitch).
+        phase_d += inc_d;
+        if (phase_d >= 1.0f) phase_d -= 1.0f;
+        // Sub-octave square (one octave down) for the fat TB body.
+        float sub_phase = phase * 0.5f;
+        if (sub_phase >= 1.0f) sub_phase -= 1.0f;
 
         const float saw = 2.0f * phase - 1.0f;
-        const float square = phase < 0.5f ? 1.0f : -1.0f;
-        // Bipolar triangle (-1..1): smooth, fundamental-heavy, the "dark" core.
+        const float saw_d = 2.0f * phase_d - 1.0f;
+        // 303/Transistor Bass square duty is ~66% (hardwired in the original),
+        // not 50% — this is a core part of the TB sound.
+        const float square = phase < 0.66f ? 1.0f : -1.0f;
+        const float square_d = phase_d < 0.66f ? 1.0f : -1.0f;
+        const float sub_square = sub_phase < 0.66f ? 1.0f : -1.0f;
+        // Bipolar triangle (-1..1): smooth, fundamental-heavy.
         const float tri = 1.0f - 4.0f * std::abs(phase - 0.5f);
         const float classic = (1.0f - square_mix) * saw + square_mix * square;
-        const float osc = tri_mix * tri + (1.0f - tri_mix) * classic;
+        const float classic_d = (1.0f - square_mix) * saw_d + square_mix * square_d;
+        // Mix main + detuned oscillator; detune at ~35% for width without mud.
+        const float osc = tri_mix * tri + (1.0f - tri_mix) * classic
+                        + sub_mix * sub_square
+                        + 0.35f * ((1.0f - tri_mix) * classic_d);
 
         // Transistor-Bass-ish pre-filter saturation: a little waveform grit
         // before the ladder gives the tight transistor fizz. 0 disables it.
@@ -307,25 +355,150 @@ struct Voice {
         // cutoff -> tan() mapping only every 8 samples (~0.17 ms). Inaudible.
         const float fe = filter_env.next();
         if ((ctl_++ & 7) == 0) {
-            float c = cutoff_base * std::exp2(4.0f * fe);
-            if (accent) c *= 1.0f + 0.6f * accent_amount;
+            // TB-style: filter envelope sweeps the cutoff wide; accents push
+            // cutoff AND resonance (classic 303 accent circuit) for the "wah".
+            float c = cutoff_base * std::exp2(5.0f * fe);
+            float r = resonance;
+            if (accent) {
+                c *= 1.0f + 0.9f * accent_amount;
+                r = std::min(0.93f, r * (1.0f + 0.32f * accent_amount));
+            }
+            // Analog drift nudges the cutoff (control-rate), warmer/moving.
+            c *= 1.0f + drift_depth * drift_f_;
             filter.cutoff = c;
+            filter.resonance = r;
             filter.update();
             filter.sanitize();
         }
         const float filtered = filter.next(osc_driven);
 
         const float ae = amp_env.next();
-        float v = filtered * ae * velocity;
-        v = fast_tanh(v * std::max(0.01f, drive)) * drive_norm_;
-        return std::clamp(v, -1.0f, 1.0f);
+        // Accent also lifts the wave volume (TB: "accent momentarily increases
+        // cutoff, resonance and wave volume").
+        const float acc_gain = accent ? 1.0f + 0.35f * accent_amount : 1.0f;
+        float v = filtered * ae * velocity * acc_gain;
+        // Transistor (Rat-pedal style) output stage: overdrive, then a gentle
+        // post-drive tone low-pass (darkens the grit like the Rat's TONE), plus
+        // a master trim for headroom.
+        v = fast_tanh(v * std::max(0.01f, drive)) * drive_norm_ * 0.48f;
+        // One-pole tone lowpass ~2.6 kHz; reduces harsh distortion fizz.
+        tone_lp_ += tone_coeff_ * (v - tone_lp_);
+        return std::clamp(tone_lp_, -1.0f, 1.0f);
     }
+
+    // Siren LFO: a slow, *subtle* pitch drift. Big, clean octave sweeps read
+    // as a video-game alarm, not an eerie distant siren. Small range + slow
+    // rate gives that melancholy, uneasy sway. 0 = off.
+    float siren_range_st = 2.5f;
+    float siren_rate_hz = 0.35f;
+    float siren_phase = 0.0f;
+    // Detune: a second oscillator slightly off pitch for a thick, uneasy
+    // chorus. Keep small — too much sounds cheesy.
+    float detune_ratio = 1.004f;
 
 private:
     float inv_sr_ = 1.0f / 44100.0f;
     float inc_ = 0.0f;
+    float phase_d = 0.0f;
     float drive_norm_ = 1.0f;
     std::uint32_t ctl_ = 0;
+    float tone_lp_ = 0.0f;
+    float tone_coeff_ = 0.12f;
+    // Small xorshift for the analog drift noise.
+    std::uint32_t rng_state_ = 0x9E3779B9u;
+    inline float rng_next() {
+        rng_state_ ^= rng_state_ << 13;
+        rng_state_ ^= rng_state_ >> 17;
+        rng_state_ ^= rng_state_ << 5;
+        return static_cast<float>(rng_state_) / static_cast<float>(0xFFFFFFFFu);
+    }
+};
+
+// Global FX bus: a tape-style mono echo + a short Schroeder reverb.
+// Cheap (a few delay lines) and runs on top of the mono voice; the result is
+// duplicated to stereo by the audio driver. Gives the imported lines the
+// Carnac-style "dub siren in a standing-stone chamber" space.
+struct Fx {
+    float sample_rate = 48000.0f;
+    // Echo (tape echo: rounded, dark feedback).
+    float echo_time_ms = 300.0f;
+    float echo_fb = 0.40f;
+    float echo_mix = 0.22f;
+    // Reverb: a longer, darker Schroeder room for the "distant stone chamber".
+    float rev_comb_fb = 0.82f;
+    float rev_mix = 0.36f;
+
+    void configure() {
+        const float sr = std::max(sample_rate, 1000.0f);
+        const int n = static_cast<int>(echo_time_ms * 0.001f * sr);
+        echo_line.assign(std::max(n, 64), 0.0f);
+        echo_wp_ = 0;
+        // Schroeder: 4 combs + 2 allpass, a bigger room (~180 ms tail).
+        comb_len_[0] = static_cast<int>(0.0527f * sr);
+        comb_len_[1] = static_cast<int>(0.0661f * sr);
+        comb_len_[2] = static_cast<int>(0.0731f * sr);
+        comb_len_[3] = static_cast<int>(0.0777f * sr);
+        ap_len_[0] = static_cast<int>(0.0090f * sr);
+        ap_len_[1] = static_cast<int>(0.0217f * sr);
+        for (int i = 0; i < 4; ++i) {
+            comb_[i].assign(std::max(comb_len_[i], 16), 0.0f);
+            comb_wp_[i] = 0;
+        }
+        for (int i = 0; i < 2; ++i) {
+            ap_[i].assign(std::max(ap_len_[i], 8), 0.0f);
+            ap_wp_[i] = 0;
+        }
+    }
+
+    inline float next(float x) {
+        // Echo.
+        const int en = static_cast<int>(echo_line.size());
+        float echo_out = 0.0f;
+        if (en > 0) {
+            int rp = echo_wp_ - 1;
+            if (rp < 0) rp += en;
+            echo_out = echo_line[static_cast<std::size_t>(rp)];
+            echo_line[static_cast<std::size_t>(echo_wp_)] = x + echo_out * echo_fb;
+            echo_wp_ = (echo_wp_ + 1) % en;
+        }
+
+        // Reverb (Schroeder): 4 feedback combs summed, then 2 allpasses.
+        float rev = 0.0f;
+        for (int i = 0; i < 4; ++i) {
+            const int n = comb_len_[i];
+            if (n <= 0) continue;
+            int rp = comb_wp_[i] - 1; if (rp < 0) rp += n;
+            const float fb = comb_[i][static_cast<std::size_t>(rp)];
+            comb_[i][static_cast<std::size_t>(comb_wp_[i])] = x + fb * rev_comb_fb;
+            comb_wp_[i] = (comb_wp_[i] + 1) % n;
+            rev += fb;
+        }
+        rev *= 0.25f;
+        for (int i = 0; i < 2; ++i) {
+            const int n = ap_len_[i];
+            if (n <= 0) continue;
+            int rp = ap_wp_[i] - 1; if (rp < 0) rp += n;
+            const float b = ap_[i][static_cast<std::size_t>(rp)];
+            ap_[i][static_cast<std::size_t>(ap_wp_[i])] = rev + b * 0.5f;
+            ap_wp_[i] = (ap_wp_[i] + 1) % n;
+            rev = b - rev * 0.5f;
+        }
+
+        float out = x * (1.0f - echo_mix - rev_mix) + echo_out * echo_mix
+                  + rev * rev_mix;
+        // Soft limiter so the bigger reverb tank never clips (the dry/wet sum
+        // can exceed 1.0; pull it back with a gentle tanh then normalize).
+        return fast_tanh(out * 1.8f) * 0.85f;
+    }
+
+private:
+    std::vector<float> echo_line;
+    std::vector<float> comb_[4], ap_[2];
+    int comb_len_[4] = {0, 0, 0, 0};
+    int ap_len_[2] = {0, 0};
+    int echo_wp_ = 0;
+    int comb_wp_[4] = {0, 0, 0, 0};
+    int ap_wp_[2] = {0, 0};
 };
 
 } // namespace acid

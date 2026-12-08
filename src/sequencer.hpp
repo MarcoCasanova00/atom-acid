@@ -22,11 +22,11 @@ struct Step {
 };
 
 struct Knobs {
-    float cutoff = 1400.0f; // acid brightness, just a notch darker
-    float resonance = 0.70f; // 303 squelch
-    float decay = 5.0f;     // long decay; amp follows at 1.8x
-    float drive = 2.0f;     // acid grit
-    float accent = 0.65f;
+    float cutoff = 1200.0f; // TB-style squelch
+    float resonance = 0.78f; // 303 squelch/wah
+    float decay = 4.0f;     // punchy acid decay; amp follows at 1.8x
+    float drive = 2.6f;     // transistor grit
+    float accent = 0.85f;
     float root_note = 36.0f; // C2
 };
 
