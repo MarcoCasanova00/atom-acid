@@ -239,11 +239,16 @@ public:
             0.0f, 127.0f);
         const float vel = static_cast<float>(s.velocity) / 127.0f;
         voice.note_on(midi, s.slide || legato, s.accent, vel);
-        // Schedule a note-off partway through the step if the gate is short
-        // (staccato). gate 127 = full step, lower = cut earlier.
-        const int g = s.gate;
-        gate_ticks_ = (g >= 124) ? -1
-            : std::max(1, (g * ticks_per_step()) / 127);
+        // In legato mode (the default singing-lead sound) every note is held
+        // for its full step — a smooth, sustained lead. Short gates only cut
+        // notes when legato is OFF (classic per-step pluck mode).
+        if (legato) {
+            gate_ticks_ = -1;
+        } else {
+            const int g = s.gate;
+            gate_ticks_ = (g >= 124) ? -1
+                : std::max(1, (g * ticks_per_step()) / 127);
+        }
     }
 
     void set_step_note(int i, std::uint8_t note) {

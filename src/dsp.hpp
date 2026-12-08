@@ -246,10 +246,11 @@ struct Voice {
         // MIDI key). TB keeps a lower filter floor so the decay sweeps down but
         // the squelch never quite dies; amp stays full-bodied.
         amp_env.hold = true;
-        amp_env.sustain_level = 0.72f;
+        amp_env.sustain_level = 0.94f;
         filter_env.hold = true;
-        // Lower filter floor = wider open->close sweep = more squelch.
-        filter_env.sustain_level = 0.16f;
+        // Higher filter floor keeps the note bright and singing rather than
+        // closing to a dull thud — the "creepy singing lead" character.
+        filter_env.sustain_level = 0.42f;
         // Output drive normalisation: one tanh at setup instead of one per sample.
         drive_norm_ = 1.0f / fast_tanh(std::max(0.01f, drive));
         // Tone low-pass coefficient (~2.6 kHz, sample-rate independent).
