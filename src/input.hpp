@@ -1,14 +1,17 @@
 // USB numeric keypad controller for atom-acid.
 // Reads /dev/input/eventN (evdev) directly — no X11, no libraries beyond
 // Linux input ioctls. The keypad becomes a live performance controller:
-//   KP1-8   select pattern 1..8
-//   KP9 / . cycle the selected knob (CUT..ACC)
-//   KP0     tap tempo (BPM from tap interval)
-//   KP+ / KP- turn the selected knob (autorepeat aware)
-//   KP*     roll a generated pattern (G)
-//   KP/     generate the 5-part arc (H)
-//   KPENTER start / stop
-//   NUMLOCK switch page (STEP->PARAM->CLOCK->SYS)
+//   LK22 Copy / Paste   bank A..K back / forward
+//   LK22 Cut            flip 1-8 <-> 9-16 in the current bank
+//   KP1-8               select pattern 1..8 (or 9..16 after Cut)
+//   KP9 / .             cycle knob (PARAM/CLOCK) or step (STEP page)
+//   KP0                 tap tempo (other pages) / toggle REST (STEP page)
+//   KP+ / KP-           turn the knob or change the selected step's note
+//   KP*                 roll a pattern / SLIDE (STEP) / PPQN (CLOCK)
+//   KP/                 generate the 5-part arc / ACCENT (STEP) / clock source (CLOCK)
+//   KPENTER             start / stop
+//   NUMLOCK             switch page (PARAM->STEP->CLOCK->SYS)
+//   Backspace           panic: stop and release the voice (BACK in menus)
 #pragma once
 
 #include <atomic>
@@ -19,6 +22,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <vector>
+#include <deque>
+#include <set>
 
 #include <dirent.h>
 #include <fcntl.h>
@@ -29,6 +35,9 @@
 
 namespace acid {
 
+// Kept local so input.hpp stays free of the sequencer header.
+constexpr int Sequencer_steps = 16;
+
 // Where the keypad commands land. Points at the Runtime's atomics.
 struct KeypadTarget {
     std::atomic<int>* selected = nullptr;
@@ -36,39 +45,60 @@ struct KeypadTarget {
     std::atomic<int>* inc = nullptr;
     std::atomic<int>* dec = nullptr;
     std::atomic<int>* page = nullptr;
+    std::atomic<int>* sel_pad = nullptr;   // STEP page: selected step 0..15
     std::atomic<int>* pat_set = nullptr;
+    std::atomic<int>* step_count = nullptr; // current pattern length (cursor wrap)
     std::atomic<bool>* gen_roll = nullptr;
     std::atomic<bool>* gen_song = nullptr;
     std::atomic<float>* set_bpm = nullptr;
+    std::atomic<int>* pat_delta = nullptr;
+    std::atomic<int>* bank_delta = nullptr;   // -1 / +1: previous / next bank
+    std::atomic<bool>* half_toggle = nullptr; // flip 1-8 <-> 9-16
+    std::atomic<bool>* panic = nullptr;       // stop and release the voice
+    std::atomic<int>* clock_mode = nullptr;   // AUTO / INT / EXT (CLOCK page)
+    std::atomic<int>* ppqn = nullptr;         // 24 / 48 / 96 (internal clock)
+    std::atomic<bool>* cmd_acc = nullptr;
+    std::atomic<bool>* cmd_sli = nullptr;
+    std::atomic<bool>* cmd_rst = nullptr;
 };
 
-// Translate one evdev key event into instrument commands.
 inline void keypad_key(KeypadTarget& t, std::uint16_t code, int value) {
     if (value <= 0) return; // ignore release; autorepeat (value 2) is value >= 1
 
+    const int page = t.page ? t.page->load() & 3 : 0;
+
     switch (code) {
+    // --- USB numpad ---
     case KEY_KP1: case KEY_KP2: case KEY_KP3:
     case KEY_KP4: case KEY_KP5: case KEY_KP6:
     case KEY_KP7: case KEY_KP8: {
-        // Kernel keypad codes are a physical matrix, not contiguous; map
-        // explicitly so KP1..KP8 always mean patterns 1..8.
         static constexpr std::uint16_t digits[8] = {
             KEY_KP1, KEY_KP2, KEY_KP3, KEY_KP4,
             KEY_KP5, KEY_KP6, KEY_KP7, KEY_KP8
         };
         for (int i = 0; i < 8; ++i) {
-            if (code == digits[i]) {
-                if (t.pat_set) t.pat_set->store(i);
-                break;
-            }
+            if (code == digits[i]) { if (t.pat_set) t.pat_set->store(i); break; }
         }
         break;
     }
     case KEY_KP9:
-    case KEY_KPDOT:
-        if (t.selected) t.selected->store((t.selected->load() + 1) % 5);
+    case KEY_KPDOT: {
+        const int dir = (code == KEY_KP9) ? 1 : -1;
+        if (page == 1 && t.sel_pad && t.step_count) { // STEP page: move the editor cursor
+            int p = t.sel_pad->load();
+            if (p < 0) p = 0;
+            const int max_steps = t.step_count->load();
+            t.sel_pad->store((p + dir + max_steps) % max_steps);
+        } else if (t.selected) {
+            t.selected->store((t.selected->load() + dir + 6) % 6);
+        }
         break;
-    case KEY_KP0: { // tap tempo
+    }
+    case KEY_KP0: { // REST on STEP page, tap tempo elsewhere
+        if (page == 1) {
+            if (t.cmd_rst) t.cmd_rst->store(true);
+            break;
+        }
         static auto last = std::chrono::steady_clock::time_point{};
         static bool have_last = false;
         static float smooth = 130.0f;
@@ -82,35 +112,114 @@ inline void keypad_key(KeypadTarget& t, std::uint16_t code, int value) {
                 t.set_bpm->store(std::clamp(smooth, 40.0f, 300.0f));
             }
         }
-        last = now;
-        have_last = true;
+        last = now; have_last = true;
         break;
     }
-    case KEY_KPPLUS:
-        if (t.inc) t.inc->fetch_add(value);
-        break;
-    case KEY_KPMINUS:
-        if (t.dec) t.dec->fetch_add(value);
-        break;
+    case KEY_KPPLUS:  if (t.inc) t.inc->fetch_add(value); break;
+    case KEY_KPMINUS: if (t.dec) t.dec->fetch_add(value); break;
     case KEY_KPASTERISK:
-        if (t.gen_roll) t.gen_roll->store(true);
+        if (page == 1) { if (t.cmd_sli) t.cmd_sli->store(true); }
+        else if (page == 2 && t.ppqn) {
+            const int q = t.ppqn->load();
+            t.ppqn->store(q >= 96 ? 24 : (q >= 48 ? 96 : 48));
+        }
+        else if (t.gen_roll) t.gen_roll->store(true);
         break;
     case KEY_KPSLASH:
-        if (t.gen_song) t.gen_song->store(true);
+        if (page == 1) { if (t.cmd_acc) t.cmd_acc->store(true); }
+        else if (page == 2 && t.clock_mode)
+            t.clock_mode->store((t.clock_mode->load() + 1) % 3);
+        else if (t.gen_song) t.gen_song->store(true);
         break;
-    case KEY_KPENTER:
-        if (t.play) t.play->store(!t.play->load());
+    case KEY_KPENTER:    if (t.play) t.play->store(!t.play->load()); break;
+    case KEY_NUMLOCK:    if (t.page) t.page->store((t.page->load() + 1) % 4); break;
+
+    // --- LK22 top row: bank / half / panic ---
+    case KEY_COPY:  if (t.bank_delta) t.bank_delta->fetch_add(-1); break;
+    case KEY_PASTE: if (t.bank_delta) t.bank_delta->fetch_add(1); break;
+    case KEY_CUT:   if (t.half_toggle) t.half_toggle->store(true); break;
+    case KEY_BACKSPACE: if (t.panic) t.panic->store(true); break;
+
+    // --- Laptop keyboard (voidbook) ---
+    case KEY_1: if (t.pat_set) t.pat_set->store(0); break;
+    case KEY_2: if (t.pat_set) t.pat_set->store(1); break;
+    case KEY_3: if (t.pat_set) t.pat_set->store(2); break;
+    case KEY_4: if (t.pat_set) t.pat_set->store(3); break;
+    case KEY_5: if (t.pat_set) t.pat_set->store(4); break;
+    case KEY_6: if (t.pat_set) t.pat_set->store(5); break;
+    case KEY_7: if (t.pat_set) t.pat_set->store(6); break;
+    case KEY_8: if (t.pat_set) t.pat_set->store(7); break;
+    case KEY_SPACE:
+    case KEY_ENTER: if (t.play) t.play->store(!t.play->load()); break;
+    case KEY_EQUAL: if (t.inc) t.inc->fetch_add(value); break;
+    case KEY_MINUS: if (t.dec) t.dec->fetch_add(value); break;
+    case KEY_UP:    if (t.inc) t.inc->fetch_add(value); break;
+    case KEY_DOWN:  if (t.dec) t.dec->fetch_add(value); break;
+    case KEY_RIGHT:
+        if (page == 1 && t.sel_pad && t.step_count) {
+            int p = t.sel_pad->load(); if (p < 0) p = 0;
+            const int max_steps = t.step_count->load();
+            t.sel_pad->store((p + 1) % max_steps);
+        } else if (t.selected) {
+            t.selected->store((t.selected->load() + 1) % 6);
+        }
         break;
-    case KEY_NUMLOCK:
-        if (t.page) t.page->store((t.page->load() + 1) % 4);
+    case KEY_LEFT:
+        if (page == 1 && t.sel_pad && t.step_count) {
+            int p = t.sel_pad->load(); if (p < 0) p = 0;
+            const int max_steps = t.step_count->load();
+            t.sel_pad->store((p + max_steps - 1) % max_steps);
+        } else if (t.selected) {
+            t.selected->store((t.selected->load() + 5) % 6);
+        }
         break;
+    case KEY_PAGEUP:
+    case KEY_LEFTBRACE:  if (t.pat_delta) t.pat_delta->fetch_add(-1); break;
+    case KEY_PAGEDOWN:
+    case KEY_RIGHTBRACE: if (t.pat_delta) t.pat_delta->fetch_add(1); break;
+    case KEY_F1: case KEY_S: if (t.page) t.page->store(0); break;
+    case KEY_F2: case KEY_P: if (t.page) t.page->store(1); break;
+    case KEY_F3: case KEY_C: if (t.page) t.page->store(2); break;
+    case KEY_F4: case KEY_Y: if (t.page) t.page->store(3); break;
+    case KEY_A: if (t.cmd_acc) t.cmd_acc->store(true); break;
+    case KEY_D: if (t.cmd_sli) t.cmd_sli->store(true); break; // D as slide (L is taken by left? no - L is used below)
+    case KEY_L: if (t.cmd_sli) t.cmd_sli->store(true); break;
+    case KEY_X: if (t.cmd_rst) t.cmd_rst->store(true); break;
+    case KEY_G: if (t.gen_roll) t.gen_roll->store(true); break;
+    case KEY_H: if (t.gen_song) t.gen_song->store(true); break;
+    case KEY_TAB: if (t.page) t.page->store((t.page->load() + 1) % 4); break;
     default:
         break;
     }
 }
 
+// True when this evdev device looks like a keyboard/keypad: it reports EV_KEY
+// and exposes Enter plus some letter or numpad keys.
+inline bool is_keyboard_capable(int fd) {
+    unsigned char evbit[(EV_MAX + 7) / 8] = {0};
+    if (::ioctl(fd, EVIOCGBIT(0, sizeof(evbit)), evbit) < 0) return false;
+    if (!(evbit[EV_KEY / 8] & (1u << (EV_KEY % 8)))) return false;
+    unsigned char keybit[(KEY_MAX + 7) / 8] = {0};
+    if (::ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(keybit)), keybit) < 0) return false;
+    auto has = [&](int code) {
+        return (keybit[code / 8] & (1u << (code % 8))) != 0;
+    };
+    if (!has(KEY_ENTER) && !has(KEY_KPENTER)) return false;
+    return has(KEY_A) || has(KEY_KP0) || has(KEY_KPPLUS) || has(KEY_SPACE);
+}
+
+// Does this device expose numpad keys (USB number pad)?
+inline bool has_numpad(int fd) {
+    unsigned char keybit[(KEY_MAX + 7) / 8] = {0};
+    if (::ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(keybit)), keybit) < 0) return false;
+    auto has = [&](int code) {
+        return (keybit[code / 8] & (1u << (code % 8))) != 0;
+    };
+    return has(KEY_KPPLUS) || has(KEY_KP0);
+}
+
 // Pick a keypad device. Prefers ATOM_KEYPAD override, then scans /dev/input
-// for a device whose name suggests a (USB) keypad/keyboard.
+// for a device whose capabilities say keyboard/keypad.
 inline std::string find_keypad(const char* override_path) {
     if (override_path && *override_path) return override_path;
     DIR* d = ::opendir("/dev/input");
@@ -123,17 +232,13 @@ inline std::string find_keypad(const char* override_path) {
         const int fd = ::open(path.c_str(), O_RDONLY | O_NONBLOCK);
         if (fd < 0) continue;
         std::memset(name, 0, sizeof(name));
-        if (::ioctl(fd, EVIOCGNAME(sizeof(name) - 1), name) >= 0) {
+        if (is_keyboard_capable(fd)) {
+            ::ioctl(fd, EVIOCGNAME(sizeof(name) - 1), name);
             const std::string n = name;
-            const bool is_keyboard = n.find("keyboard") != std::string::npos ||
-                                     n.find("Keyboard") != std::string::npos;
-            const bool is_keypad = n.find("keypad") != std::string::npos ||
-                                   n.find("numpad") != std::string::npos ||
-                                   n.find("Numpad") != std::string::npos;
-            const bool internal = n.find("Translated") != std::string::npos ||
-                                  n.find("translated") != std::string::npos;
-            if (is_keypad) { best = path; ::close(fd); break; }
-            if (is_keyboard && !internal && best.empty()) best = path;
+            const bool internal = n.find("Translated") != std::string::npos;
+            if (has_numpad(fd)) { best = path; ::close(fd); break; }
+            if (!internal && best.empty()) best = path;
+            if (best.empty()) best = path; // fallback: built-in laptop keyboard
         }
         ::close(fd);
     }
@@ -142,29 +247,134 @@ inline std::string find_keypad(const char* override_path) {
 }
 
 // Run the reader until quit is set. Non-blocking; safe to join at shutdown.
+// Multi-device keyboard reader: listens on EVERY keyboard-capable evdev device
+// at once (internal laptop keyboard, USB keypad, USB keyboard...). No exclusive
+// grab, so a hung app can never lock you out of the console.
+class KeyboardInput {
+public:
+    ~KeyboardInput() { close_all(); }
+    bool open_all(const char* override_path = nullptr) {
+        override_ = override_path;
+        scan();
+        return !devs_.empty();
+    }
+    void scan() {
+        if (override_ && *override_) {
+            if (devs_.empty()) open_one(override_);
+        } else {
+            DIR* d = ::opendir("/dev/input");
+            if (d) {
+                while (dirent* e = ::readdir(d)) {
+                    if (std::strncmp(e->d_name, "event", 5) != 0) continue;
+                    open_one(std::string("/dev/input/") + e->d_name);
+                }
+                ::closedir(d);
+            }
+        }
+        // drop devices that disappeared
+        for (std::size_t i = 0; i < devs_.size();) {
+            if (::access(devs_[i].path.c_str(), F_OK) != 0) {
+                ::close(devs_[i].fd);
+                devs_.erase(devs_.begin() + static_cast<long>(i));
+            } else {
+                ++i;
+            }
+        }
+        last_scan_ = std::chrono::steady_clock::now();
+    }
+    bool poll(int timeout_ms, int& code, int& value) {
+        if (queue_.empty()) {
+            auto now = std::chrono::steady_clock::now();
+            if (std::chrono::duration_cast<std::chrono::milliseconds>(now - last_scan_).count() > 2000)
+                scan();
+            if (devs_.empty()) { ::usleep(100000); return false; }
+            std::vector<pollfd> pfds;
+            pfds.reserve(devs_.size());
+            for (auto& dv : devs_) pfds.push_back(pollfd{dv.fd, POLLIN, 0});
+            const int r = ::poll(pfds.data(), static_cast<nfds_t>(pfds.size()), timeout_ms);
+            if (r <= 0) return false;
+            // Drain EVERY readable device this round, so a flooding device
+            // (e.g. a stuck key repeating) cannot starve the others.
+            for (std::size_t i = 0; i < pfds.size(); ++i) {
+                if (!(pfds[i].revents & (POLLIN | POLLERR | POLLHUP))) continue;
+                input_event ev;
+                for (;;) {
+                    const ssize_t rr = ::read(devs_[i].fd, &ev, sizeof(ev));
+                    if (rr != static_cast<ssize_t>(sizeof(ev))) break;
+                    if (ev.type != EV_KEY) continue;
+                    if (ignored(ev.code)) continue;
+                    static const bool key_debug = std::getenv("ATOM_KEY_DEBUG") != nullptr;
+                    if (key_debug && ev.value != 2) // opt-in key trace
+                        std::fprintf(stderr, "[input] %s code=%d value=%d\n",
+                                     devs_[i].path.c_str(), ev.code,
+                                     static_cast<int>(ev.value));
+                    if (queue_.size() < 256)
+                        queue_.emplace_back(ev.code, static_cast<int>(ev.value));
+                }
+            }
+            // drop devices that disappeared
+            for (std::size_t i = 0; i < devs_.size();) {
+                if (::access(devs_[i].path.c_str(), F_OK) != 0) {
+                    ::close(devs_[i].fd);
+                    devs_.erase(devs_.begin() + static_cast<long>(i));
+                } else {
+                    ++i;
+                }
+            }
+        }
+        if (queue_.empty()) return false;
+        code = queue_.front().first;
+        value = queue_.front().second;
+        queue_.pop_front();
+        return true;
+    }
+    void close_all() {
+        for (auto& dv : devs_) ::close(dv.fd);
+        devs_.clear();
+    }
+private:
+    void open_one(const std::string& path) {
+        for (auto& dv : devs_) if (dv.path == path) return;
+        const int fd = ::open(path.c_str(), O_RDONLY | O_NONBLOCK);
+        if (fd < 0) return;
+        if (is_keyboard_capable(fd)) devs_.push_back(Dev{fd, path});
+        else ::close(fd);
+    }
+    // Key codes to drop entirely, from ATOM_IGNORE_KEYS (e.g. "31" = the
+    // stuck N key). Space or comma separated decimal evdev codes.
+    static bool ignored(int code) {
+        static const std::set<int> set = [] {
+            std::set<int> out;
+            const char* env = std::getenv("ATOM_IGNORE_KEYS");
+            if (env) {
+                const char* p = env;
+                while (*p) {
+                    while (*p == ' ' || *p == ',') ++p;
+                    char* end = nullptr;
+                    const long v = std::strtol(p, &end, 10);
+                    if (end != p) out.insert(static_cast<int>(v));
+                    p = end;
+                }
+            }
+            return out;
+        }();
+        return set.count(code) > 0;
+    }
+    struct Dev { int fd; std::string path; };
+    std::vector<Dev> devs_;
+    std::deque<std::pair<int, int>> queue_; // pending (code, value) events
+    const char* override_ = nullptr;
+    std::chrono::steady_clock::time_point last_scan_{};
+};
+
 inline void keypad_run(KeypadTarget& t, const char* override_path,
                        std::atomic<bool>& quit) {
-    const std::string dev = find_keypad(override_path);
-    if (dev.empty()) {
-        std::fprintf(stderr,
-                     "atom-acid: no keypad device found (set ATOM_KEYPAD=/dev/input/eventN)\n");
-        return;
-    }
-    const int fd = ::open(dev.c_str(), O_RDONLY | O_NONBLOCK);
-    if (fd < 0) {
-        std::fprintf(stderr, "atom-acid: cannot open keypad %s\n", dev.c_str());
-        return;
-    }
-    std::fprintf(stderr, "atom-acid: keypad on %s\n", dev.c_str());
+    KeyboardInput in;
+    in.open_all(override_path);
     while (!quit.load()) {
-        pollfd pfd{fd, POLLIN, 0};
-        if (::poll(&pfd, 1, 200) <= 0) continue;
-        input_event ev;
-        while (::read(fd, &ev, sizeof(ev)) == static_cast<ssize_t>(sizeof(ev))) {
-            if (ev.type == EV_KEY) keypad_key(t, ev.code, static_cast<int>(ev.value));
-        }
+        int code = 0, value = 0;
+        if (in.poll(200, code, value)) keypad_key(t, code, value);
     }
-    ::close(fd);
 }
 
 } // namespace acid

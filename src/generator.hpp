@@ -168,10 +168,11 @@ inline void generate_pattern(Sequencer& seq, int slot, const GenParams& p) {
     seq.set_bank_step(slot, 0, down);
 }
 
-// Generate the full Hypnotik-style arc across slots 0..4:
+// Generate the full Hypnotik-style arc across five slots starting at `base`:
 // LOW (drone) -> HALF-TIME (classic sparse) -> MEDIUM (ultra-long) ->
 // HIGH (soaring) -> VARIATION (classic). Sibling seeds keep each part fresh.
-inline int generate_song(Sequencer& seq, const GenParams& base) {
+inline int generate_song(Sequencer& seq, const GenParams& base, int first_slot = 0) {
+    first_slot = Sequencer::wrap_pattern(first_slot);
     const char* modes[5] = {"3", "0", "1", "2", "0"};
     for (int i = 0; i < 5; ++i) {
         GenParams p = base;
@@ -179,7 +180,7 @@ inline int generate_song(Sequencer& seq, const GenParams& base) {
         p.seed = base.seed ? base.seed + static_cast<std::uint32_t>(i * 2654435761u)
                            : static_cast<std::uint32_t>(std::time(nullptr)) +
                                  static_cast<std::uint32_t>(i * 2654435761u);
-        generate_pattern(seq, i, p);
+        generate_pattern(seq, first_slot + i, p);
     }
     return 5;
 }

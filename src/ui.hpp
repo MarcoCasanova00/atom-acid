@@ -158,11 +158,40 @@ public:
         int dw = dh * w / h;
         if (dh <= 0 || dw <= 0) return;
         const int ox = (fb_w_ - dw) / 2, oy = (fb_h_ - dh) / 2;
+        // Precompute the nearest-neighbour source columns once per flush
+        // instead of dividing for every pixel.
+        static std::vector<int> cols;
+        if (static_cast<int>(cols.size()) != dw) {
+            cols.resize(static_cast<std::size_t>(dw));
+            for (int dx = 0; dx < dw; ++dx) cols[dx] = dx * w / dw;
+        }
+        // Fast path: 32bpp with 8-bit RGB channels (this panel). The old code
+        // called channel() three times and did a division per pixel, which was
+        // the single biggest CPU cost while the UI redrew.
+        const bool fast = bpp_ == 32 && vinfo_.red.length == 8 &&
+                          vinfo_.green.length == 8 && vinfo_.blue.length == 8;
+        if (fast) {
+            const int rs = vinfo_.red.offset, gs = vinfo_.green.offset,
+                      bs = vinfo_.blue.offset;
+            for (int dy = 0; dy < dh; ++dy) {
+                const std::uint32_t* src =
+                    &pixels_[static_cast<std::size_t>(dy) * h / dh * w];
+                std::uint32_t* row = reinterpret_cast<std::uint32_t*>(
+                    buf_ + static_cast<std::size_t>(oy + dy) * stride_);
+                for (int dx = 0; dx < dw; ++dx) {
+                    const std::uint32_t c = src[cols[dx]];
+                    row[ox + dx] = (((c >> 16) & 0xffu) << rs) |
+                                   (((c >> 8) & 0xffu) << gs) |
+                                   ((c & 0xffu) << bs);
+                }
+            }
+            return;
+        }
         for (int dy = 0; dy < dh; ++dy) {
             const std::uint32_t* src = &pixels_[static_cast<std::size_t>(dy) * h / dh * w];
             std::uint8_t* row = buf_ + static_cast<std::size_t>(oy + dy) * stride_;
             for (int dx = 0; dx < dw; ++dx)
-                put(row, ox + dx, src[static_cast<std::size_t>(dx) * w / dw]);
+                put(row, ox + dx, src[cols[dx]]);
         }
     }
 
@@ -291,6 +320,7 @@ struct ViewState {
     int page = 0;          // 0 PARAM, 1 STEP, 2 CLOCK, 3 SYS
     int selected = 0;      // row selection within the page (param / clock row)
     int sel_pad = -1;      // selected step pad on the STEP page
+    int step_count = 16;   // current pattern length (cursor wrap)
     float bpm = 130.0f;    // displayed tempo (measured or internal)
     float set_bpm = 130.0f;// internal tempo when not following external clock
     int ppqn = 24;
@@ -309,14 +339,15 @@ inline void draw_screen(Canvas& c, const Sequencer& seq, const ViewState& vs) {
     // ---- header strip ----
     c.rect(0, 0, W, 30, 1);
     c.text(8, 8, "ATOM ACID", 3, 2);
-    c.text(300, 7, vs.external ? "FM1 CLK" : "INT CLK", 4, 2);
+    c.text(300, 7, vs.external ? "FM1 CLK"
+                          : (vs.clock_ok ? "INT CLK" : "WAIT CLK"), 4, 2);
     c.text(404, 7, seq.running() ? "PLAY" : "STOP", 3, 2);
-    const std::string ptn = "PTN " + std::to_string(seq.pattern + 1) + "/" +
-                            std::to_string(Sequencer::kPatterns) + "  " +
-                            seq.pattern_name();
+    const std::string ptn = seq.pattern_name() + "  " +
+                            std::to_string(seq.pattern + 1) + "/" +
+                            std::to_string(Sequencer::kPatterns);
     c.text(500, 11, ptn.c_str(), vs.page == 1 ? 4 : 2, 1);
     // page chip: filled amber for the active page (visible focus state)
-    const char* pages[4] = {"STEP", "PARAM", "CLOCK", "SYS"};
+    const char* pages[4] = {"PARAM", "STEP", "CLOCK", "SYS"};
     for (int i = 0; i < 4; ++i) {
         const int px = 590 + i * 46;
         const bool act = vs.page == i;
@@ -333,13 +364,18 @@ inline void draw_screen(Canvas& c, const Sequencer& seq, const ViewState& vs) {
     for (int i = 0; i < 8; ++i)                        // orb ticks
         draw_tick(c, cx, cy, 80, 92, static_cast<double>(i) * 45.0, 6);
 
-    // step ring: inner band = steps 0-7, outer band = steps 8-15
-    for (int i = 0; i < Sequencer::kSteps; ++i) {
-        const bool outer = i >= 8;
-        const int r0 = outer ? 138 : 108;
-        const int r1 = outer ? 160 : 134;
-        const double a0 = -90.0 + static_cast<double>(i) * 22.5;
-        const double a1 = a0 + 21.0;
+    // step ring: all steps of the current pattern evenly spaced around the
+    // circle, wrapping at the pattern's own length (16 for native patterns,
+    // up to 512 for imported MIDI files).
+    const int plen = seq.length();
+    for (int i = 0; i < plen; ++i) {
+        const double step_deg = 360.0 / plen;
+        const double a0 = -90.0 + static_cast<double>(i) * step_deg;
+        // Small proportional gap between steps so adjacent arcs stay distinct
+        // even at 512 steps (a fixed gap would go negative at that density).
+        const double a1 = a0 + step_deg * (plen > 64 ? 0.94 : 0.975);
+        const int r0 = plen <= 16 ? (i >= 8 ? 138 : 108) : 120;
+        const int r1 = plen <= 16 ? (i >= 8 ? 160 : 134) : 156;
         const Step& s = seq.step(i);
         const int shade = s.rest ? 2 : (s.accent ? 3 : 6);
         draw_ring_seg(c, cx, cy, r0, r1, a0, a1, shade);
@@ -356,11 +392,12 @@ inline void draw_screen(Canvas& c, const Sequencer& seq, const ViewState& vs) {
     // center hub
     draw_disc(c, cx, cy, 70, 0);
     draw_ring_seg(c, cx, cy, 70, 75, 0, 360, 6);
-    c.text(cx - 52, cy - 38, seq.pattern_name(), 3, 2);
-    const std::string ptn_c = "PTN " + std::to_string(seq.pattern + 1);
+    c.text(cx - 40, cy - 38, seq.pattern_name().c_str(), 3, 2);
+    const std::string ptn_c = "SLOT " + std::to_string(Sequencer::slot_of(seq.pattern) + 1) +
+                               "/" + std::to_string(Sequencer::kSlots);
     c.text(cx - 44, cy - 16, ptn_c.c_str(), 4, 2);
     const char* hint[4] = {"KNOBS BELOW", "STEP EDIT: MOVE/EDIT",
-                            "GAUGES RIGHT", "BANK OK"};
+                            "GAUGES RIGHT", "BANK A-K"};
     c.text(cx - 64, cy + 8, hint[vs.page & 3], 4, 2);
     const std::string rt = note_label(static_cast<int>(seq.knobs.root_note));
     c.text(cx - 24, cy + 36, rt.c_str(), 3, 2);
@@ -397,21 +434,23 @@ inline void draw_screen(Canvas& c, const Sequencer& seq, const ViewState& vs) {
         gauge(gy, "PPQN", qfrac, std::to_string(vs.ppqn));
     }
 
-    // ---- bottom knob wheels: CUT RES DEC DRV ACC ----
+    // ---- bottom knob wheels: CUT RES DEC DRV ACC OCT ----
     const int ky = 426;
-    const char* kn[5] = {"CUT", "RES", "DEC", "DRV", "ACC"};
-    const float kv[5] = {
+    const char* kn[6] = {"CUT", "RES", "DEC", "DRV", "ACC", "OCT"};
+    const float kv[6] = {
         seq.knobs.cutoff / 8000.0f, seq.knobs.resonance,
-        seq.knobs.decay / 10.0f, seq.knobs.drive / 3.0f, seq.knobs.accent
+        seq.knobs.decay / 10.0f, seq.knobs.drive / 3.0f, seq.knobs.accent,
+        static_cast<float>(seq.transpose_oct + 2) / 4.0f
     };
-    char val[5][10];
+    char val[6][10];
     std::snprintf(val[0], sizeof(val[0]), "%4.0f", seq.knobs.cutoff);
     std::snprintf(val[1], sizeof(val[1]), "%4.0f", seq.knobs.resonance * 100.0f);
     std::snprintf(val[2], sizeof(val[2]), "%4.1f", seq.knobs.decay);
     std::snprintf(val[3], sizeof(val[3]), "%4.2f", seq.knobs.drive);
     std::snprintf(val[4], sizeof(val[4]), "%4.0f", seq.knobs.accent * 100.0f);
-    for (int i = 0; i < 5; ++i) {
-        const int kx = 80 + i * 160;
+    std::snprintf(val[5], sizeof(val[5]), "%+d", seq.transpose_oct);
+    for (int i = 0; i < 6; ++i) {
+        const int kx = 34 + i * 128;
         const bool sel = vs.page == 0 && vs.selected == i;
         draw_ring_seg(c, kx, ky, 26, 34, 0, 360, sel ? 4 : 5);
         draw_ring_seg(c, kx, ky, 16, 24, 0, 360, 2);
@@ -423,9 +462,20 @@ inline void draw_screen(Canvas& c, const Sequencer& seq, const ViewState& vs) {
 
     // ---- footer hints ----
     c.rect(0, H - 16, W, 2, 5);
-    c.text(8, H - 14, "F1-F4 PAGES · SPACE PLAY · A/L/R ACC/SLI/RST · G/H GEN", 3, 1);
+    if (vs.page == 1)
+        c.text(8, H - 14,
+               "NUM: 9/. STEP · +/- NOTE · * SLIDE · / ACCENT · 0 REST · ENT PLAY",
+               3, 1);
+    else if (vs.page == 2)
+        c.text(8, H - 14,
+               "CLOCK: / SRC AUTO-INT-EXT · * PPQN · 0 TAP · +/- ROW · EXT=MIDI 24PPQN",
+               3, 1);
+    else
+        c.text(8, H - 14,
+               "NUM: 1-8 PAT · 9/. SEL · +/- TURN · 0 TAP · * ROLL · / SONG · ENT PLAY",
+               3, 1);
     c.text(590, H - 14,
-           vs.clock_ok ? (vs.external ? "CLK FM1" : "CLK INT") : "NO CLK",
+           vs.external ? "CLK FM1" : (vs.clock_ok ? "CLK INT" : "NO CLK"),
            vs.clock_ok ? 4 : 3, 1);
 }
 

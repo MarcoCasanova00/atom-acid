@@ -7,6 +7,7 @@
 #include "midi.hpp"
 #include "generator.hpp"
 #include "input.hpp"
+#include "mode.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -20,7 +21,6 @@
 #include <cctype>
 #include <cstring>
 #include <mutex>
-#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -50,8 +50,12 @@ struct Runtime {
     // Page + edit state (driven by UI keys / MIDI CCs).
     std::atomic<int> page{0};           // 0 PARAM, 1 STEP, 2 CLOCK, 3 SYS
     std::atomic<int> sel_pad{-1};
-    std::atomic<int> pat_set{-1};       // >=0: select pattern directly
+    std::atomic<int> step_count{16};     // current pattern length for cursor wrap
+    std::atomic<int> pat_set{-1};       // >=0: select pattern 1..8 / 9..16
     std::atomic<int> pat_delta{0};      // +1/-1: next/previous pattern
+    std::atomic<int> bank_delta{0};     // +1/-1: next/previous bank (A..K)
+    std::atomic<bool> half_toggle{false}; // flip 1-8 <-> 9-16
+    std::atomic<bool> panic{false};     // stop and release the voice
     std::atomic<bool> cmd_acc{false}, cmd_sli{false}, cmd_rst{false};
     std::atomic<int> ppqn{24};
     std::atomic<int> clock_mode{Sequencer::ModeAuto};
@@ -61,6 +65,22 @@ struct Runtime {
     std::atomic<std::uint32_t> gen_seed{0};
     // Guards Voice + Sequencer: audio, MIDI clock and UI run on separate threads.
     std::mutex mu;
+    // True while an external MIDI note owns the voice; the internal sequencer
+    // keeps advancing but does not retrigger the voice underneath the player.
+    std::atomic<bool> midi_held{false};
+    // Live MIDI notes play the voice while true. CC 84 turns it off so an
+    // FM-FAM whose SYNTH OUT is on can act as clock master without its notes
+    // taking over the Atom's own pattern.
+    std::atomic<bool> note_in{true};
+    // Time of the last external clock pulse (steady-clock ms). AUTO mode only
+    // follows the FM-1 while it is actually ticking, otherwise it free-runs.
+    std::atomic<long long> last_clock_ms{0};
+    // Last note-on/off from USB MIDI. Used to release a stuck note if a
+    // note-off is lost (unplug, dropped packet) instead of droning forever.
+    std::atomic<long long> last_midi_ms{0};
+    // Peak output of the last rendered period: 0.000 means the DSP is silent.
+    std::atomic<float> peak{0.0f};
+    std::atomic<unsigned long long> rendered{0};
 
     Runtime() {
         gen_seed.store(static_cast<std::uint32_t>(std::time(nullptr)));
@@ -77,12 +97,40 @@ struct Runtime {
     }
 };
 
+long long now_ms() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
 // Is the sequencer currently following the external MIDI clock?
+// In AUTO the external source only wins while it is actually ticking. The
+// FM-FAM drops its clock the moment its transport stops, so after 700 ms
+// without a pulse we free-run again instead of sitting in silence. That is
+// just over half a second, matching the FM-FAM's own "clock gone" rule.
+constexpr long long kClockTimeoutMs = 700;
 [[maybe_unused]] bool external_active(const Runtime& rt) {
     const int m = rt.clock_mode.load();
     if (m == Sequencer::ModeInternal) return false;
     if (m == Sequencer::ModeExternal) return true;
-    return rt.clock_seen.load(); // AUTO
+    const long long last = rt.last_clock_ms.load();
+    return last != 0 && (now_ms() - last) < kClockTimeoutMs;
+}
+
+// True while pulses are actually arriving. external_active() is true for the
+// whole EXT mode (so the internal clock stays quiet while we wait); the screen
+// uses this one to say "WAIT CLK" instead of pretending the FM-1 is here.
+[[maybe_unused]] bool clock_live(const Runtime& rt) {
+    const long long last = rt.last_clock_ms.load();
+    return last != 0 && (now_ms() - last) < kClockTimeoutMs;
+}
+
+// ViewState flags: `external` means "a master clock is running the box now".
+[[maybe_unused]] void fill_clock_view(const Runtime& rt, ViewState& vs) {
+    const bool live = clock_live(rt);
+    const bool ext_mode = rt.clock_mode.load() == Sequencer::ModeExternal;
+    vs.external = external_active(rt) && (!ext_mode || live);
+    vs.clock_ok = !ext_mode || live;
+    vs.ppqn = external_active(rt) ? 24 : rt.ppqn.load();
 }
 
 // Apply queued UI commands (keys / CCs / transport) to the sequencer.
@@ -90,32 +138,97 @@ struct Runtime {
 [[maybe_unused]] void handle_ui(Runtime& rt) {
     const int page = rt.page.load();
 
-    // Pattern selection (direct or delta).
+    // Transport toggle from keys (Enter/Space toggles rt.play).
+    {
+        static bool last_play = true;
+        const bool p = rt.play.load();
+        if (p != last_play) {
+            last_play = p;
+            std::lock_guard<std::mutex> lock(rt.mu);
+            if (p) {
+                if (rt.clock_mode.load() == Sequencer::ModeExternal)
+                    rt.seq.arm_start(rt.voice); // wait for the FM-1 clock
+                else
+                    rt.seq.start(rt.voice);
+            } else {
+                rt.seq.stop(rt.voice);
+            }
+        }
+    }
+
+    // Panic (Backspace): stop and release the voice.
+    if (rt.panic.exchange(false)) {
+        rt.play.store(false);
+        std::lock_guard<std::mutex> lock(rt.mu);
+        rt.seq.stop(rt.voice);
+    }
+
+    // Pattern selection within the current bank. Digits 1-8 map to slots 1-8;
+    // after Cut they map to 9-16. The half is sticky: it follows the current
+    // pattern, so from B13 key 1 lands on B09.
     const int ps = rt.pat_set.exchange(-1);
     if (ps >= 0) {
         std::lock_guard<std::mutex> lock(rt.mu);
-        rt.seq.select_pattern(ps, rt.voice);
+        const int cur = rt.seq.pattern;
+        const int bank = cur / Sequencer::kSlots;
+        const int half = (cur % Sequencer::kSlots) < 8 ? 0 : 1;
+        rt.seq.select_pattern(bank * Sequencer::kSlots + half * 8 + ps, rt.voice);
     }
     const int pd = rt.pat_delta.exchange(0);
     if (pd) {
         std::lock_guard<std::mutex> lock(rt.mu);
         rt.seq.select_pattern(rt.seq.pattern + pd, rt.voice);
     }
+    // Bank A..K, keeping the same slot number.
+    const int bd = rt.bank_delta.exchange(0);
+    if (bd) {
+        std::lock_guard<std::mutex> lock(rt.mu);
+        const int cur = rt.seq.pattern;
+        const int bank = ((cur / Sequencer::kSlots + bd) % Sequencer::kBanks +
+                          Sequencer::kBanks) % Sequencer::kBanks;
+        rt.seq.select_pattern(bank * Sequencer::kSlots + cur % Sequencer::kSlots,
+                              rt.voice);
+    }
+    // Cut: flip the current pattern to the other group of eight.
+    if (rt.half_toggle.exchange(false)) {
+        std::lock_guard<std::mutex> lock(rt.mu);
+        const int cur = rt.seq.pattern;
+        const int slot = cur % Sequencer::kSlots;
+        const int other = (slot < 8) ? slot + 8 : slot - 8;
+        rt.seq.select_pattern((cur / Sequencer::kSlots) * Sequencer::kSlots + other,
+                              rt.voice);
+    }
 
     // Sync PPQN + clock mode from the atomic knobs into the sequencer.
+    // MIDI timing clock is defined as 24 pulses per quarter note, and the
+    // FM-FAM sends exactly that, so external sync always runs at 24 regardless
+    // of the PPQN setting used by the internal clock. A mode change restarts
+    // cleanly: EXT waits for the next clock, INT starts on step 0.
     {
-        const int q = rt.ppqn.load();
+        static int last_cmode = -1;
         const int m = rt.clock_mode.load();
+        const bool changed = last_cmode >= 0 && m != last_cmode;
+        last_cmode = m;
+        const int q = external_active(rt) ? 24 : rt.ppqn.load();
         std::lock_guard<std::mutex> lock(rt.mu);
         if (rt.seq.ticks_per_beat != q) rt.seq.set_ticks_per_beat(q);
         if (static_cast<int>(rt.seq.clock_mode) != m)
             rt.seq.set_clock_mode(static_cast<Sequencer::ClockMode>(m));
+        if (changed) {
+            if (m == Sequencer::ModeExternal) {
+                rt.seq.arm_start(rt.voice);
+            } else if (m == Sequencer::ModeInternal) {
+                rt.play.store(true);
+                rt.seq.start(rt.voice);
+            }
+        }
     }
 
     // STEP page: keep a valid pad selected (defaults to the playing step).
     if (page == 1 && rt.sel_pad.load() < 0) {
         std::lock_guard<std::mutex> lock(rt.mu);
         rt.sel_pad.store(rt.seq.current_step());
+        rt.step_count.store(rt.seq.length());
     }
 
     // inc/dec: what they adjust depends on the active page.
@@ -131,7 +244,7 @@ struct Runtime {
                 std::lock_guard<std::mutex> lock(rt.mu);
                 const int cur = rt.seq.step(sp).note;
                 rt.seq.set_step_note(sp, static_cast<std::uint8_t>(
-                    std::clamp(cur + dir, 0, 36)));
+                    std::clamp(cur + dir, 0, Sequencer::kMaxNote)));
             }
         } else if (page == 2) {
             const int row = rt.selected.load();
@@ -182,7 +295,7 @@ struct Runtime {
         GenParams p;
         p.seed = rt.gen_seed.fetch_add(1);
         std::lock_guard<std::mutex> lock(rt.mu);
-        generate_song(rt.seq, p);
+        generate_song(rt.seq, p, (rt.seq.pattern / Sequencer::kSlots) * Sequencer::kSlots);
         rt.seq.reload_current();
     }
 }
@@ -195,10 +308,11 @@ struct Runtime {
     case 70: rt.seq.knobs.decay = 0.1f + v * 9.9f; break;          // filter decay
     case 76: rt.seq.knobs.drive = 0.5f + v * 2.5f; break;          // drive
     case 77: rt.seq.knobs.accent = v; break;                        // accent
-    case 78: { // pattern select (CC scaled to 0..7)
-        const int p = (value * 8) / 128;
+    case 78: { // pattern slot within the current bank, 1..16 (0..15)
+        const int slot = (value * Sequencer::kSlots) / 128;
         std::lock_guard<std::mutex> lock(rt.mu);
-        rt.seq.select_pattern(p, rt.voice);
+        const int bank = rt.seq.pattern / Sequencer::kSlots;
+        rt.seq.select_pattern(bank * Sequencer::kSlots + slot, rt.voice);
         return;
     }
     case 79: { // PPQN: 0 -> 24, 1 -> 48, 2 -> 96
@@ -215,6 +329,22 @@ struct Runtime {
         rt.seq.set_clock_mode(static_cast<Sequencer::ClockMode>(m));
         return;
     }
+    case 81: { // legato default: >=64 all steps slide, <64 per-step slides
+        std::lock_guard<std::mutex> lock(rt.mu);
+        rt.seq.legato = value >= 64;
+        return;
+    }
+    case 82: { // bank A..K, 0..10, keeping the current slot
+        const int bank = (value * Sequencer::kBanks) / 128;
+        std::lock_guard<std::mutex> lock(rt.mu);
+        const int slot = rt.seq.pattern % Sequencer::kSlots;
+        rt.seq.select_pattern(bank * Sequencer::kSlots + slot, rt.voice);
+        return;
+    }
+    case 84: { // live MIDI note input: >=64 on, <64 off (clock keeps working)
+        rt.note_in.store(value >= 64);
+        return;
+    }
     default: return;
     }
     std::lock_guard<std::mutex> lock(rt.mu);
@@ -229,6 +359,7 @@ struct Runtime {
     case 2: k.decay = std::clamp(k.decay + dir * 0.1f, 0.1f, 10.0f); break;
     case 3: k.drive = std::clamp(k.drive + dir * 0.05f, 0.5f, 3.0f); break;
     case 4: k.accent = std::clamp(k.accent + dir * 0.02f, 0.0f, 1.0f); break;
+    case 5: rt.seq.transpose_oct = std::clamp(rt.seq.transpose_oct + dir, -2, 2); break;
     default: return;
     }
     std::lock_guard<std::mutex> lock(rt.mu);
@@ -240,17 +371,24 @@ void on_clock(Runtime& rt, std::chrono::steady_clock::time_point now) {
     static bool have_last = false;
     if (have_last) {
         const auto us = std::chrono::duration_cast<std::chrono::microseconds>(now - last).count();
-        if (us > 1000 && us < 200000) {
-            const float ppqn = static_cast<float>(rt.ppqn.load());
-            const float inst = 60.0f * 1000000.0f / (static_cast<float>(us) * ppqn);
-            const float old = rt.bpm.load();
-            rt.bpm.store(old * 0.9f + inst * 0.1f);
+        // MIDI clock is 24 PPQN. Skip burst/one-off intervals so a USB hiccup
+        // cannot drag the displayed tempo, and keep the result in a sane range.
+        if (us > 4000 && us < 150000) {
+            const float inst = 60000000.0f / (static_cast<float>(us) * 24.0f);
+            if (inst >= 40.0f && inst <= 300.0f) {
+                const float old = rt.bpm.load();
+                rt.bpm.store(old * 0.9f + inst * 0.1f);
+            }
         }
     }
     last = now;
     have_last = true;
+    rt.last_clock_ms.store(now_ms());
     std::lock_guard<std::mutex> lock(rt.mu);
-    rt.seq.clock(rt.voice);
+    // The FM-FAM sends 24 clocks a quarter: never run the external path at a
+    // stale 48/96 PPQN setting, which would halve or quarter the tempo.
+    if (rt.seq.ticks_per_beat != 24) rt.seq.set_ticks_per_beat(24);
+    rt.seq.clock(rt.voice, rt.midi_held.load());
 }
 
 void write_wav(const char* path, const std::vector<std::int16_t>& samples, int rate) {
@@ -273,10 +411,10 @@ void write_wav(const char* path, const std::vector<std::int16_t>& samples, int r
 }
 
 // ---- pattern bank persistence ----
-// The bank file holds all 8 patterns, knobs, PPQN, clock mode and the internal
-// BPM. It is read at boot and written when the app exits, so a live-set edit
-// survives the reboot (and a power loss between edits is the only way to lose
-// it). Override the location with ATOM_ACID_BANK=/path/to/patterns.dat.
+// The bank file holds all 176 patterns (A01..K16), knobs, PPQN, clock mode and
+// the internal BPM. It is read at boot and written when the app exits, so a
+// live-set edit survives the reboot. Older 8-pattern files load as A01..A08.
+// Override the location with ATOM_ACID_BANK=/path/to/patterns.dat.
 std::string bank_path() {
     const char* override_path = std::getenv("ATOM_ACID_BANK");
     if (override_path && *override_path) return override_path;
@@ -294,18 +432,28 @@ std::string bank_path() {
     const std::string path = bank_path();
     std::FILE* f = std::fopen(path.c_str(), "w");
     if (!f) return false;
-    std::fprintf(f, "ATOMACID 1\nppqn %d\nmode %d\nbpm %.1f\nselpat %d\n",
-                 rt.ppqn.load(), rt.clock_mode.load(), static_cast<double>(rt.base_bpm.load()),
-                 rt.seq.pattern);
+    std::fprintf(f, "ATOMACID 2\nbanks %d\nslots %d\nnpat %d\n"
+                    "ppqn %d\nmode %d\nbpm %.1f\nselpat %d\nlegato %d\nnotein %d\n",
+                 Sequencer::kBanks, Sequencer::kSlots, Sequencer::kPatterns,
+                 rt.ppqn.load(), rt.clock_mode.load(),
+                 static_cast<double>(rt.base_bpm.load()),
+                 rt.seq.pattern, rt.seq.legato ? 1 : 0,
+                 rt.note_in.load() ? 1 : 0);
     const char* kn[5] = {"cutoff", "resonance", "decay", "drive", "accent"};
     const float kv[5] = {rt.seq.knobs.cutoff, rt.seq.knobs.resonance,
                          rt.seq.knobs.decay, rt.seq.knobs.drive,
                          rt.seq.knobs.accent};
     for (int i = 0; i < 5; ++i)
         std::fprintf(f, "knob %s %f\n", kn[i], static_cast<double>(kv[i]));
+    std::fprintf(f, "octave %d\n", rt.seq.transpose_oct);
     for (int p = 0; p < Sequencer::kPatterns; ++p) {
+        // Skip empty slots so a small set stays a small file. The importer and
+        // step editor mark a slot used as soon as they write to it.
+        if (!Sequencer::used(p)) continue;
         std::fprintf(f, "pat %d\n", p);
-        for (int s = 0; s < Sequencer::kSteps; ++s) {
+        const int len = Sequencer::pattern_length(p);
+        std::fprintf(f, "len %d\n", len);
+        for (int s = 0; s < len; ++s) {
             const Step& st = rt.seq.bank_step(p, s);
             std::fprintf(f, "step %d %d %d %d %d\n", s, st.note,
                          st.accent ? 1 : 0, st.slide ? 1 : 0, st.rest ? 1 : 0);
@@ -319,6 +467,8 @@ std::string bank_path() {
     const std::string path = bank_path();
     std::FILE* f = std::fopen(path.c_str(), "r");
     if (!f) return false;
+    // Every slot starts empty. A v1 file fills A01..A08; a v2 file fills all.
+    rt.seq.clear_bank();
     char line[160];
     int selected_pat = -1;
     int cur_pat = -1;
@@ -339,6 +489,16 @@ std::string bank_path() {
         } else if (!std::strcmp(key, "selpat")) {
             int p;
             if (std::sscanf(line, "%*s %d", &p) == 1) selected_pat = p;
+        } else if (!std::strcmp(key, "legato")) {
+            int l;
+            if (std::sscanf(line, "%*s %d", &l) == 1) rt.seq.legato = l != 0;
+        } else if (!std::strcmp(key, "notein")) {
+            int n;
+            if (std::sscanf(line, "%*s %d", &n) == 1) rt.note_in.store(n != 0);
+        } else if (!std::strcmp(key, "octave")) {
+            int o;
+            if (std::sscanf(line, "%*s %d", &o) == 1)
+                rt.seq.transpose_oct = std::clamp(o, -2, 2);
         } else if (!std::strcmp(key, "knob")) {
             char name[32];
             double v;
@@ -352,12 +512,16 @@ std::string bank_path() {
         } else if (!std::strcmp(key, "pat")) {
             int p;
             if (std::sscanf(line, "%*s %d", &p) == 1) cur_pat = p;
+        } else if (!std::strcmp(key, "len")) {
+            int l;
+            if (std::sscanf(line, "%*s %d", &l) == 1 && cur_pat >= 0)
+                rt.seq.set_pattern_length(cur_pat, l);
         } else if (!std::strcmp(key, "step")) {
             int i, n, acc, sli, rst;
             if (std::sscanf(line, "%*s %d %d %d %d %d", &i, &n, &acc, &sli, &rst) == 5 &&
                 cur_pat >= 0) {
                 rt.seq.set_bank_step(cur_pat, i, Step{
-                    static_cast<std::uint8_t>(std::clamp(n, 0, 36)),
+                    static_cast<std::uint8_t>(std::clamp(n, 0, Sequencer::kMaxNote)),
                     acc != 0, sli != 0, rst != 0});
             }
         }
@@ -365,6 +529,7 @@ std::string bank_path() {
     std::fclose(f);
     std::lock_guard<std::mutex> lock(rt.mu);
     rt.seq.load_pattern(selected_pat >= 0 ? selected_pat : 0);
+    rt.step_count.store(rt.seq.length());
     rt.seq.set_ticks_per_beat(rt.ppqn.load());
     rt.seq.set_clock_mode(static_cast<Sequencer::ClockMode>(rt.clock_mode.load()));
     rt.seq.apply_knobs(rt.voice);
@@ -407,67 +572,107 @@ std::string bank_path() {
 // ---- target backend ----
 struct AlsaAudio {
     snd_pcm_t* pcm = nullptr;
-    int rate = 44100;
+    int rate = 48000;
+    int period_ = 1024;
+    bool s32_ = true;
 
     bool open() {
-        if (snd_pcm_open(&pcm, "default", SND_PCM_STREAM_PLAYBACK, 0) < 0) return false;
+        // Talk to the hardware directly when possible: the "default" device on
+        // this image is a plug+dmix chain (S16 -> S32, 44.1k -> 48k) and that
+        // conversion costs a large slice of the Atom's single core. The HDA
+        // codec does S32/48k natively, so match it and write straight to it.
+        if (snd_pcm_open(&pcm, "hw:0,0", SND_PCM_STREAM_PLAYBACK, 0) < 0) {
+            if (snd_pcm_open(&pcm, "default", SND_PCM_STREAM_PLAYBACK, 0) < 0)
+                return false;
+        }
         snd_pcm_hw_params_t* hw = nullptr;
         snd_pcm_hw_params_alloca(&hw);
         snd_pcm_hw_params_any(pcm, hw);
         snd_pcm_hw_params_set_access(pcm, hw, SND_PCM_ACCESS_RW_INTERLEAVED);
-        snd_pcm_hw_params_set_format(pcm, hw, SND_PCM_FORMAT_S16_LE);
+        s32_ = snd_pcm_hw_params_test_format(pcm, hw, SND_PCM_FORMAT_S32_LE) == 0;
+        const snd_pcm_format_t fmt = s32_ ? SND_PCM_FORMAT_S32_LE
+                                          : SND_PCM_FORMAT_S16_LE;
+        snd_pcm_hw_params_set_format(pcm, hw, fmt);
         snd_pcm_hw_params_set_channels(pcm, hw, 2);
-        unsigned rate = 44100;
-        snd_pcm_hw_params_set_rate_near(pcm, hw, &rate, nullptr);
-        snd_pcm_hw_params_get_rate(hw, &rate, nullptr);
-        this->rate = static_cast<int>(rate ? rate : 44100);
+        unsigned want = 48000;
+        snd_pcm_hw_params_set_rate_near(pcm, hw, &want, nullptr);
+        snd_pcm_hw_params_get_rate(hw, &want, nullptr);
+        rate = static_cast<int>(want ? want : 48000);
         snd_pcm_uframes_t period = 1024;
         snd_pcm_hw_params_set_period_size_near(pcm, hw, &period, nullptr);
-        snd_pcm_hw_params_set_periods(pcm, hw, 2, 0);
+        snd_pcm_hw_params_set_periods(pcm, hw, 4, 0);
+        // 4096 frames = 85 ms at 48 kHz: low enough to play, big enough to be safe.
+        snd_pcm_uframes_t buffer = 4096;
+        snd_pcm_hw_params_set_buffer_size_near(pcm, hw, &buffer);
         if (snd_pcm_hw_params(pcm, hw) < 0) return false;
         snd_pcm_hw_params_get_period_size(hw, &period, nullptr);
-        period_ = static_cast<int>(period);
-        snd_pcm_hw_params_free(hw);
+        period_ = static_cast<int>(period ? period : 1024);
+        // hw was allocated with snd_pcm_hw_params_alloca (stack); it must NOT
+        // be passed to snd_pcm_hw_params_free - that was an invalid free.
         snd_pcm_prepare(pcm);
+        snd_pcm_nonblock(pcm, 1); // never block forever on shutdown
+        std::fprintf(stderr, "[audio] %s %d Hz period %d frames\n",
+                     s32_ ? "S32" : "S16", rate, period_);
         return true;
     }
 
+    template <typename Sample>
+    void render(Runtime& rt, std::vector<Sample>& buf, float scale) {
+        float peak = 0.0f;
+        for (int i = 0; i < period_; ++i) {
+            const float s = std::clamp(rt.voice.next(), -1.0f, 1.0f);
+            peak = std::max(peak, std::abs(s));
+            const auto v = static_cast<Sample>(s * scale);
+            buf[static_cast<std::size_t>(i) * 2] = v;
+            buf[static_cast<std::size_t>(i) * 2 + 1] = v;
+        }
+        rt.peak.store(peak);
+        rt.rendered.fetch_add(static_cast<unsigned long long>(period_),
+                              std::memory_order_relaxed);
+    }
+
+    template <typename Sample>
+    void write_all(Runtime& rt, const std::vector<Sample>& buf) {
+        int off = 0;
+        while (off < period_ && !rt.quit.load()) {
+            const snd_pcm_sframes_t n = snd_pcm_writei(
+                pcm, buf.data() + static_cast<std::size_t>(off) * 2, period_ - off);
+            if (n == -EPIPE || n == -ESTRPIPE) {
+                std::fprintf(stderr, "[audio] xrun (%d), recovering\n",
+                             static_cast<int>(n));
+                snd_pcm_recover(pcm, static_cast<int>(n), 1);
+                snd_pcm_prepare(pcm);
+                continue;
+            }
+            if (n == -EAGAIN) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                continue;
+            }
+            if (n < 0) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                break;
+            }
+            off += static_cast<int>(n);
+        }
+    }
+
     void run(Runtime& rt) {
-        std::vector<std::int16_t> buf(static_cast<std::size_t>(period_) * 2);
+        std::vector<std::int32_t> buf32;
+        std::vector<std::int16_t> buf16;
+        if (s32_) buf32.resize(static_cast<std::size_t>(period_) * 2);
+        else buf16.resize(static_cast<std::size_t>(period_) * 2);
         while (!rt.quit.load()) {
             {
                 std::lock_guard<std::mutex> lock(rt.mu);
-                for (int i = 0; i < period_; ++i) {
-                    const auto v = static_cast<std::int16_t>(
-                        std::clamp(rt.voice.next(), -1.0f, 1.0f) * 32000.0f);
-                    buf[i * 2] = v;
-                    buf[i * 2 + 1] = v;
-                }
+                if (s32_) render(rt, buf32, 2147483000.0f);
+                else render(rt, buf16, 32000.0f);
             }
-            int off = 0;
-            while (off < period_) {
-                const snd_pcm_sframes_t n = snd_pcm_writei(
-                    pcm, buf.data() + static_cast<std::size_t>(off) * 2, period_ - off);
-                if (n == -EPIPE || n == -ESTRPIPE) {
-                    snd_pcm_recover(pcm, static_cast<int>(n), 1);
-                    snd_pcm_prepare(pcm);
-                    continue;
-                }
-                if (n < 0) {
-                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
-                    break;
-                }
-                off += static_cast<int>(n);
-            }
+            if (s32_) write_all(rt, buf32);
+            else write_all(rt, buf16);
         }
-        if (pcm) { snd_pcm_drain(pcm); snd_pcm_close(pcm); }
+        if (pcm) snd_pcm_close(pcm); // no drain: it can block forever on shutdown
     }
-
-private:
-    int period_ = 1024;
 };
-
-using PortKey = std::pair<int, int>;
 
 bool contains_ci(const char* hay, const char* needle) {
     const std::size_t n = std::strlen(needle);
@@ -490,12 +695,15 @@ bool is_fm1_port(const char* name) {
     if (want && *want) return contains_ci(name, want);
     // FM-FAM's USB MIDI port is class-compliant; its name normally holds FM-1.
     return contains_ci(name, "FM-1") || contains_ci(name, "FM1") ||
-           contains_ci(name, "FM_1") || contains_ci(name, "M-VAVE");
+           contains_ci(name, "FM_1") || contains_ci(name, "M-VAVE") ||
+           contains_ci(name, "JIANT");
 }
 
-// Subscribe once per FM-1 port. Re-subscribing on PORT_START would otherwise
-// deliver every clock pulse twice and double the tempo.
-void subscribe_fm1(snd_seq_t* seq, int port, std::set<PortKey>& subs) {
+// Subscribe to every FM-1 port that is not already subscribed. Asking the
+// sequencer first (instead of keeping a list of client:port keys) makes this
+// safe to run once a second and immune to ALSA reusing an id for a replugged
+// device; a clock is still delivered exactly once.
+void subscribe_fm1(snd_seq_t* seq, int port) {
     snd_seq_client_info_t* ci = nullptr;
     snd_seq_port_info_t* pi = nullptr;
     snd_seq_client_info_alloca(&ci);
@@ -510,78 +718,204 @@ void subscribe_fm1(snd_seq_t* seq, int port, std::set<PortKey>& subs) {
             const unsigned caps = snd_seq_port_info_get_capability(pi);
             if (!(caps & SND_SEQ_PORT_CAP_READ)) continue;
             if (!is_fm1_port(snd_seq_port_info_get_name(pi))) continue;
-            const PortKey key{client, snd_seq_port_info_get_port(pi)};
-            if (subs.count(key)) continue;
             snd_seq_port_subscribe_t* sub = nullptr;
             snd_seq_port_subscribe_alloca(&sub);
             snd_seq_addr_t sender{}, dest{};
-            sender.client = key.first;
-            sender.port = key.second;
+            sender.client = client;
+            sender.port = snd_seq_port_info_get_port(pi);
             dest.client = snd_seq_client_id(seq);
             dest.port = port;
             snd_seq_port_subscribe_set_sender(sub, &sender);
             snd_seq_port_subscribe_set_dest(sub, &dest);
-            if (snd_seq_subscribe_port(seq, sub) >= 0) subs.insert(key);
+            if (snd_seq_get_port_subscription(seq, sub) >= 0) continue; // already
+            snd_seq_subscribe_port(seq, sub);
         }
     }
 }
 
 void run_midi(Runtime& rt) {
     snd_seq_t* seq = nullptr;
-    if (snd_seq_open(&seq, "default", SND_SEQ_OPEN_INPUT, 0) < 0) return;
+    // Non-blocking: snd_seq_event_input() must never park on an empty FIFO,
+    // or shutdown cannot join this thread.
+    if (snd_seq_open(&seq, "default", SND_SEQ_OPEN_INPUT | SND_SEQ_NONBLOCK, 0) < 0)
+        return;
+    snd_seq_nonblock(seq, 1); // belt and braces: never park in event_input
     snd_seq_set_client_name(seq, "Atom Acid");
     const int port = snd_seq_create_simple_port(
         seq, "FM1 clock in",
         SND_SEQ_PORT_CAP_WRITE | SND_SEQ_PORT_CAP_SUBS_WRITE,
         SND_SEQ_PORT_TYPE_APPLICATION | SND_SEQ_PORT_TYPE_MIDI_GENERIC);
-    std::set<PortKey> subs;
-    subscribe_fm1(seq, port, subs);
+    subscribe_fm1(seq, port);
+    // ALSA does not always broadcast PORT_START to a running client, and the
+    // FM-1 can be plugged in after boot: rescan once a second. `subs` makes
+    // this idempotent, so a clock is never delivered twice.
+    auto last_scan = std::chrono::steady_clock::now();
 
     struct pollfd pfds[8];
     const int nfds = snd_seq_poll_descriptors(seq, pfds, 8, POLLIN);
 
+    // Monophonic note stack. With overlapping legato notes the DAW sends the
+    // new note-on *before* the old note-off; without this stack that late
+    // note-off killed the new note, which made every line sound like short
+    // 303 plucks instead of sustained legato leads.
+    std::vector<int> held_notes;
+    int current_note = -1;
+    auto release_note = [&](int note) {
+        auto it = std::find(held_notes.begin(), held_notes.end(), note);
+        if (it == held_notes.end()) return;
+        held_notes.erase(it);
+        rt.midi_held.store(!held_notes.empty());
+        if (held_notes.empty()) {
+            rt.voice.note_off();
+            current_note = -1;
+        } else if (note == current_note) {
+            // The sounding note ended but an older one is still down: glide
+            // back to it instead of dropping the gate.
+            const int prev = held_notes.back();
+            if (prev != current_note) {
+                rt.voice.note_on(static_cast<float>(prev), true, false);
+                current_note = prev;
+            }
+        }
+    };
+    auto release_all_notes = [&]() {
+        held_notes.clear();
+        current_note = -1;
+        rt.voice.note_off();
+        rt.midi_held.store(false);
+    };
     while (!rt.quit.load()) {
+        // Pick up a hot-plugged FM-1 even when no port announcement arrives.
+        {
+            const auto n = std::chrono::steady_clock::now();
+            if (n - last_scan >= std::chrono::seconds(1)) {
+                last_scan = n;
+                subscribe_fm1(seq, port);
+            }
+        }
+        // Safety net: release a note whose note-off was lost (unplug, dropped
+        // packet). This is deliberately long so a held drone is not cut.
+        if (!held_notes.empty() && now_ms() - rt.last_midi_ms.load() > 30000) {
+            std::lock_guard<std::mutex> lock(rt.mu);
+            release_all_notes();
+        }
         if (poll(pfds, static_cast<nfds_t>(nfds), 50) <= 0) continue;
-        snd_seq_event_t* ev = nullptr;
-        while (snd_seq_event_input(seq, &ev) > 0 && ev) {
+        // Pull queued events from the kernel and drain only what is really
+        // there. snd_seq_event_input() can block on an empty FIFO even on a
+        // non-blocking handle, which used to hang shutdown on this thread.
+        snd_seq_event_input_pending(seq, 1);
+        int guard = 0;
+        while (guard++ < 512 && snd_seq_event_input_pending(seq, 0) > 0) {
+            snd_seq_event_t* ev = nullptr;
+            if (snd_seq_event_input(seq, &ev) < 0 || !ev) break;
             const auto now = std::chrono::steady_clock::now();
             switch (ev->type) {
-            case SND_SEQ_EVENT_CLOCK:
+            case SND_SEQ_EVENT_CLOCK: {
+                const bool first = !rt.clock_seen.exchange(true);
                 rt.external_clock.store(true);
-                rt.clock_seen.store(true);
-                on_clock(rt, now);
+                // INT ignores the incoming clock entirely; AUTO and EXT follow
+                // it. This is what makes the internal/MIDI clock choice real:
+                // in INT the FM-1 cannot step (and double-step) the sequencer.
+                if (rt.clock_mode.load() != Sequencer::ModeInternal) {
+                    // Acquiring a clock without a START (FM-1 already running):
+                    // land on step 0 at the first pulse instead of continuing
+                    // from wherever the internal clock happened to be.
+                    if (first) {
+                        std::lock_guard<std::mutex> lock(rt.mu);
+                        rt.seq.arm_start(rt.voice);
+                    }
+                    on_clock(rt, now);
+                }
                 break;
+            }
             case SND_SEQ_EVENT_START: {
+                if (rt.clock_mode.load() == Sequencer::ModeInternal) break;
                 std::lock_guard<std::mutex> lock(rt.mu);
-                rt.seq.start(rt.voice);
+                rt.play.store(true);
+                rt.seq.arm_start(rt.voice); // step 0 on the next clock pulse
                 rt.clock_seen.store(true);
                 break;
             }
             case SND_SEQ_EVENT_CONTINUE: {
+                if (rt.clock_mode.load() == Sequencer::ModeInternal) break;
                 std::lock_guard<std::mutex> lock(rt.mu);
+                rt.play.store(true);
                 rt.seq.cont();
                 break;
             }
             case SND_SEQ_EVENT_STOP: {
+                if (rt.clock_mode.load() == Sequencer::ModeInternal) break;
                 std::lock_guard<std::mutex> lock(rt.mu);
-                rt.seq.stop();
+                rt.play.store(false);
+                rt.seq.stop(rt.voice);
+                release_all_notes();
                 break;
             }
+            case SND_SEQ_EVENT_NOTEON: {
+                const int note = ev->data.note.note;
+                const int vel = ev->data.note.velocity;
+                std::lock_guard<std::mutex> lock(rt.mu);
+                if (!rt.note_in.load()) {
+                    if (!held_notes.empty()) release_all_notes();
+                    break;
+                }
+                if (vel > 0) {
+                    // Play the MIDI note on the 303 voice. Overlapping notes
+                    // (new note-on before the old note-off) are true 303
+                    // legato: glide without retriggering the envelopes.
+                    const bool legato = !held_notes.empty();
+                    auto it = std::find(held_notes.begin(), held_notes.end(), note);
+                    if (it != held_notes.end()) held_notes.erase(it);
+                    held_notes.push_back(note);
+                    current_note = note;
+                    rt.voice.note_on(static_cast<float>(note), legato, vel >= 100);
+                    rt.midi_held.store(true);
+                    rt.last_midi_ms.store(now_ms());
+                } else {
+                    // Running status / note-on velocity 0 means note-off.
+                    release_note(note);
+                    rt.last_midi_ms.store(now_ms());
+                }
+                break;
+            }
+            case SND_SEQ_EVENT_NOTEOFF:
+                {
+                    const int note = ev->data.note.note;
+                    std::lock_guard<std::mutex> lock(rt.mu);
+                    if (!rt.note_in.load()) {
+                        if (!held_notes.empty()) release_all_notes();
+                        break;
+                    }
+                    release_note(note);
+                    rt.last_midi_ms.store(now_ms());
+                }
+                break;
             case SND_SEQ_EVENT_CONTROLLER:
-                set_param(rt, ev->data.control.param, ev->data.control.value);
+                // All-sound-off / all-notes-off / reset-controllers.
+                if (ev->data.control.param == 120 || ev->data.control.param == 123 ||
+                    ev->data.control.param == 121) {
+                    std::lock_guard<std::mutex> lock(rt.mu);
+                    release_all_notes();
+                } else {
+                    set_param(rt, ev->data.control.param, ev->data.control.value);
+                }
                 break;
             case SND_SEQ_EVENT_PGMCHANGE: {
-                // Program change selects a pattern: 0..7 map to patterns 1..8.
+                // Program change selects an absolute pattern: 0..127 map to
+                // A01..H16. Use CC 78 / CC 82 for the other banks.
                 std::lock_guard<std::mutex> lock(rt.mu);
                 rt.seq.select_pattern(ev->data.control.value, rt.voice);
                 break;
             }
             case SND_SEQ_EVENT_PORT_START:
-                subscribe_fm1(seq, port, subs);
+                subscribe_fm1(seq, port);
                 break;
             case SND_SEQ_EVENT_PORT_EXIT:
-                // Allow a replugged FM-1 to be discovered again on the same IDs.
-                subs.erase(PortKey{ev->data.addr.client, ev->data.addr.port});
+                // A replugged FM-1 is found again by the periodic rescan.
+                {
+                    std::lock_guard<std::mutex> lock(rt.mu);
+                    if (!held_notes.empty()) release_all_notes();
+                }
                 break;
             default:
                 break;
@@ -590,6 +924,67 @@ void run_midi(Runtime& rt) {
         }
     }
     snd_seq_close(seq);
+}
+
+// ---- IMPORT MIDI mode -------------------------------------------------------
+// Waits up to eight seconds for an SD card or USB stick holding .mid files,
+// imports them automatically, then returns to the boot menu on any key. ENTER
+// skips the wait and imports the internal /var/lib/atom-acid/midi folder, so
+// the mode is useful even without a card reader.
+int run_import_menu(Runtime& rt, std::atomic<bool>* quit) {
+    FbCanvas fb;
+    if (!fb.open()) return 0;
+    KeyReader kr;
+    kr.open();
+
+    auto removable_source = []() -> std::string {
+        const std::string sd = find_sd_mount();
+        if (sd.empty()) return "";
+        if (has_midi_files(sd + "/midi")) return sd + "/midi";
+        if (has_midi_files(sd)) return sd;
+        return "";
+    };
+
+    const auto start = std::chrono::steady_clock::now();
+    std::string folder;
+    for (;;) {
+        if (quit && quit->load()) return 0;
+        folder = removable_source();
+        if (!folder.empty()) break;
+        const int elapsed = static_cast<int>(
+            std::chrono::duration_cast<std::chrono::seconds>(
+                std::chrono::steady_clock::now() - start).count());
+        if (elapsed >= 8) {
+            folder = midi_dir(); // no card: use the internal folder
+            break;
+        }
+        draw_import_screen(fb, 0, "", 0, 8 - elapsed);
+        fb.flush();
+        KeyEvent ev;
+        if (kr.poll(ev, 100) && ev.value == 1) {
+            if (ev.code == KEY_ENTER || ev.code == KEY_KPENTER || ev.code == KEY_SPACE) {
+                folder = midi_dir();
+                break;
+            }
+            if (ev.code == KEY_ESC || ev.code == KEY_BACKSPACE || ev.code == KEY_Q ||
+                ev.code == KEY_KP0 || ev.code == KEY_KPDOT) {
+                return 0; // back to the menu
+            }
+        }
+    }
+
+    draw_import_screen(fb, 1, folder, 0, 0);
+    fb.flush();
+    const int imported = import_midi_dir(rt.seq, folder);
+    if (imported > 0) save_bank(rt);
+
+    for (;;) {
+        if (quit && quit->load()) return imported;
+        draw_import_screen(fb, 2, folder, imported, 0);
+        fb.flush();
+        KeyEvent ev;
+        if (kr.poll(ev, 100) && ev.value == 1) return imported;
+    }
 }
 
 int run_target(Runtime& rt) {
@@ -613,18 +1008,19 @@ int run_target(Runtime& rt) {
         std::lock_guard<std::mutex> lock(rt.mu);
         ViewState vs;
         vs.set_bpm = rt.base_bpm.load();
-        vs.ppqn = rt.ppqn.load();
-        vs.external = external_active(rt);
-        vs.clock_ok = rt.clock_seen.load();
+        fill_clock_view(rt, vs);
         draw_screen(fb, rt.seq, vs);
         fb.flush();
     }
     std::thread audio_thread([&] { audio.run(rt); });
     std::thread midi_thread([&] { run_midi(rt); });
 
-    // USB numeric keypad controller (optional; env ATOM_KEYPAD / auto scan).
+    // Keyboard/keypad controller (USB numpad or laptop keyboard).
     KeypadTarget kt{&rt.selected, &rt.play, &rt.inc, &rt.dec, &rt.page,
-                     &rt.pat_set, &rt.gen_roll, &rt.gen_song, &rt.base_bpm};
+                     &rt.sel_pad, &rt.pat_set, &rt.step_count, &rt.gen_roll, &rt.gen_song,
+                     &rt.base_bpm, &rt.pat_delta, &rt.bank_delta, &rt.half_toggle,
+                     &rt.panic, &rt.clock_mode, &rt.ppqn, &rt.cmd_acc, &rt.cmd_sli,
+                     &rt.cmd_rst};
     std::thread kpad_thread([&] {
         keypad_run(kt, std::getenv("ATOM_KEYPAD"), rt.quit);
     });
@@ -632,10 +1028,17 @@ int run_target(Runtime& rt) {
     // Free-run on the internal clock unless an external one is active.
     auto last_ui = std::chrono::steady_clock::now();
     auto last_tick = std::chrono::steady_clock::now();
+    double last_draw_ms = 0.0, last_flush_ms = 0.0;
     while (!rt.quit.load()) {
         handle_ui(rt);
         const auto now = std::chrono::steady_clock::now();
         if (!external_active(rt)) {
+            // An external STOP left the transport parked. Once the clock is
+            // gone, resume the free-run so the box never sits silent.
+            if (rt.play.load() && !rt.seq.running()) {
+                std::lock_guard<std::mutex> lock(rt.mu);
+                rt.seq.cont();
+            }
             const float b = rt.base_bpm.load();
             const float q = static_cast<float>(rt.ppqn.load());
             const auto period = std::chrono::microseconds(static_cast<long long>(
@@ -644,23 +1047,92 @@ int run_target(Runtime& rt) {
             while (now - last_tick >= period) {
                 last_tick += period;
                 std::lock_guard<std::mutex> lock(rt.mu);
-                rt.seq.clock(rt.voice);
+                rt.seq.clock(rt.voice, rt.midi_held.load());
             }
         }
-        if (std::chrono::duration_cast<std::chrono::milliseconds>(now - last_ui).count() >= 50) {
+        if (std::chrono::duration_cast<std::chrono::milliseconds>(now - last_ui).count() >= 1000) {
             last_ui = now;
+            // Snapshot under the lock, then draw outside it. Holding the audio
+            // mutex through a full-screen redraw used to stall the synth.
+            Sequencer snap;
+            {
+                std::lock_guard<std::mutex> lock(rt.mu);
+                snap = rt.seq;
+            }
             ViewState vs;
             vs.page = rt.page.load();
             vs.selected = rt.selected.load();
             vs.sel_pad = rt.sel_pad.load();
             vs.bpm = rt.bpm.load();
             vs.set_bpm = rt.base_bpm.load();
-            vs.ppqn = rt.ppqn.load();
-            vs.external = external_active(rt);
-            vs.clock_ok = rt.clock_seen.load();
-            std::lock_guard<std::mutex> lock(rt.mu);
-            draw_screen(fb, rt.seq, vs);
+            vs.step_count = snap.length();
+            fill_clock_view(rt, vs);
+            const auto t_draw0 = std::chrono::steady_clock::now();
+            draw_screen(fb, snap, vs);
+            const auto t_draw1 = std::chrono::steady_clock::now();
             fb.flush();
+            const auto t_draw2 = std::chrono::steady_clock::now();
+            last_draw_ms = std::chrono::duration<double, std::milli>(t_draw1 - t_draw0).count();
+            last_flush_ms = std::chrono::duration<double, std::milli>(t_draw2 - t_draw1).count();
+        }
+        {
+            static auto last_stat = std::chrono::steady_clock::now();
+            static const int stat_ms = [] {
+                const char* s = std::getenv("ATOM_STAT_MS");
+                int v = s && *s ? std::atoi(s) : 5000;
+                return std::clamp(v, 100, 60000);
+            }();
+            static float peak_hold = 0.0f;
+            static int polls = 0, loud = 0;
+            const float pnow = rt.peak.load();
+            peak_hold = std::max(peak_hold, pnow);
+            ++polls;
+            if (pnow > 0.01f) ++loud;
+            if (now - last_stat >= std::chrono::milliseconds(stat_ms)) {
+                last_stat = now;
+                int step = 0, pat = 0;
+                bool running = false;
+                float amp = 0.0f;
+                int amp_state = 0;
+                int s_slide = 0, s_note = 0;
+                float glide = 1.0f;
+                int q_now = 24;
+                {
+                    std::lock_guard<std::mutex> lock(rt.mu);
+                    running = rt.seq.running();
+                    step = rt.seq.current_step();
+                    pat = rt.seq.pattern;
+                    q_now = rt.seq.ticks_per_beat;
+                    amp = rt.voice.amp_env.value;
+                    amp_state = static_cast<int>(rt.voice.amp_env.state);
+                    s_slide = rt.seq.step(step).slide ? 1 : 0;
+                    s_note = rt.seq.step(step).note;
+                    glide = rt.voice.target_freq > 0.01f
+                        ? rt.voice.freq / rt.voice.target_freq : 1.0f;
+                }
+                static unsigned long long last_rendered = 0;
+                const unsigned long long r = rt.rendered.load();
+                const unsigned long long rate_now = (r - last_rendered) / 5;
+                last_rendered = r;
+                std::fprintf(stderr,
+                    "[stat] play=%d seq=%d step=%d pat=%d ext=%d live=%d clock=%d "
+                    "cmode=%d q=%d midi=%d nin=%d leg=%d "
+                    "sl=%d snote=%d gl=%.2f peakmax=%.3f loud=%d/%d amp=%.3f ast=%d "
+                    "rate=%llu bpm=%.1f mbpm=%.1f\n",
+                    rt.play.load() ? 1 : 0, running ? 1 : 0, step, pat,
+                    external_active(rt) ? 1 : 0, clock_live(rt) ? 1 : 0,
+                    rt.clock_seen.load() ? 1 : 0, rt.clock_mode.load(), q_now,
+                    rt.midi_held.load() ? 1 : 0, rt.note_in.load() ? 1 : 0,
+                    rt.seq.legato ? 1 : 0,
+                    s_slide, s_note, glide,
+                    peak_hold, loud, polls, amp, amp_state, rate_now,
+                    rt.base_bpm.load(), rt.bpm.load());
+                std::fprintf(stderr, "[draw] %.1f ms draw + %.1f ms flush\n",
+                             last_draw_ms, last_flush_ms);
+                peak_hold = 0.0f;
+                polls = 0;
+                loud = 0;
+            }
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
@@ -683,12 +1155,39 @@ int main(int argc, char** argv) {
 #ifdef USE_ALSA
     Runtime rt;
     load_bank(rt);
-    if (import_midi_dir(rt.seq) > 0) save_bank(rt);
+    // The MIDI folder is the source of truth: when it has files, rebuild the
+    // bank from them fresh each boot so every file is ONE full-length pattern
+    // and no stale fragments from older builds accumulate. With no midi files
+    // we keep whatever bank was saved.
+    if (has_midi_files(midi_dir())) {
+        rt.seq.clear_bank();
+        if (import_midi_dir(rt.seq) > 0) save_bank(rt);
+    } else if (import_midi_dir(rt.seq) > 0) {
+        save_bank(rt);
+    }
     g_quit = &rt.quit;
     std::signal(SIGINT, on_signal);
     std::signal(SIGTERM, on_signal);
     (void)argc;
     (void)argv;
+    // Own the VT completely: no console text can overlay the framebuffer UI.
+    VtGraphics vt;
+    vt.enter();
+    // Boot menu: choose RECORDER or ACID BOX (same aesthetic).
+    // Leaving the recorder returns to this menu instead of exiting.
+    for (;;) {
+        ModeChoice mc = ModeChoice::Acid;
+        SaveChoice sc = SaveChoice::Disk;
+        std::string rec_dir;
+        bool acid = true;
+        draw_menu_screen_fb(mc, sc, rec_dir, acid, &rt.quit);
+        if (acid) break;
+        if (mc == ModeChoice::Import) {
+            run_import_menu(rt, &rt.quit);
+            continue; // one key sends us back to this menu
+        }
+        run_recorder(rec_dir, &rt.quit);
+    }
     return run_target(rt);
 #else
     const int seconds = argc > 1 ? std::atoi(argv[1]) : 4;

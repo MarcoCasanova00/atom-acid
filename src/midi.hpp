@@ -1,8 +1,8 @@
 // Minimal Standard MIDI File (SMF) reader for pattern import.
 // Supports format 0/1, PPQ division (96/480/960...), note on/off, meta and
 // sysex skipping. Quantizes notes to 16th-note steps and maps them into a
-// 16-step acid pattern slot: pitch -> root-relative semitone, velocity ->
-// accent, overlap -> slide, gaps -> rests.
+// pattern slot: pitch -> root-relative semitone, velocity -> accent,
+// overlap -> slide, gaps -> rests.
 #pragma once
 
 #include <algorithm>
@@ -129,43 +129,54 @@ inline bool parse(const std::uint8_t* d, std::size_t len,
 
 } // namespace smf
 
-// Convert parsed MIDI notes into pattern slot `slot`. Returns true if any
-// step was written.
-inline bool import_midi_pattern(const std::uint8_t* data, std::size_t len,
-                                int slot, Sequencer& seq) {
-    int ppq = 0;
-    std::vector<MidiNote> notes;
-    if (!smf::parse(data, len, notes, ppq)) return false;
-    if (notes.empty()) return false;
+// How many 16th steps the file occupies (at least one bar).
+inline int midi_total_steps(const std::vector<MidiNote>& notes, int ppq) {
+    if (notes.empty() || ppq <= 0) return 0;
+    const double step_len = static_cast<double>(ppq) / 4.0;
+    double end = 0.0;
+    for (const auto& n : notes) end = std::max(end, n.end);
+    const int steps = static_cast<int>(std::ceil(end / step_len));
+    return std::max(1, steps);
+}
 
+// Convert parsed MIDI notes into ONE pattern slot at FULL length.
+// The pattern's length is set to the file's actual step count, so an 8-bar
+// melody plays all 128 steps in a single slot instead of being cut to 16.
+// Returns true if any step was written.
+inline bool import_notes_pattern(const std::vector<MidiNote>& notes, int ppq,
+                                 int slot, Sequencer& seq, int step_offset = 0) {
+    if (notes.empty() || ppq <= 0) return false;
     const double step_len = static_cast<double>(ppq) / 4.0; // one 16th
-    std::sort(notes.begin(), notes.end(), [](const MidiNote& a, const MidiNote& b) {
-        return a.start < b.start;
-    });
+    if (step_len <= 0.0) return false;
+
+    const int total = midi_total_steps(notes, ppq);
+    if (total <= 0) return false;
+    const int nsteps = std::min(total - step_offset, Sequencer::kMaxSteps);
+    if (nsteps <= 0) return false;
 
     struct Placement { int step; int pitch; int vel; };
     std::vector<Placement> placed;
     for (const auto& n : notes) {
-        const int idx = static_cast<int>(std::lround(n.start / step_len));
-        if (idx < 0 || idx >= Sequencer::kSteps) continue;
+        const int idx = static_cast<int>(std::lround(n.start / step_len)) - step_offset;
+        if (idx < 0 || idx >= nsteps) continue;
         placed.push_back({idx, n.pitch, n.vel});
     }
     if (placed.empty()) return false;
 
-    std::array<bool, Sequencer::kSteps> used{};
+    std::vector<bool> used(nsteps, false);
     for (const auto& pl : placed) used[pl.step] = true;
 
     // Second pass: slides need the overlap info of the *destination* note.
-    std::array<bool, Sequencer::kSteps> slide_st{};
+    std::vector<bool> slide_st(nsteps, false);
     for (const auto& n : notes) {
-        const int idx = static_cast<int>(std::lround(n.start / step_len));
-        if (idx < 0 || idx >= Sequencer::kSteps) continue;
+        const int idx = static_cast<int>(std::lround(n.start / step_len)) - step_offset;
+        if (idx < 0 || idx >= nsteps) continue;
         for (const auto& o : notes) {
             if (o.start < n.start - 1e-9 && o.end >= n.start) { slide_st[idx] = true; break; }
         }
     }
 
-    for (int i = 0; i < Sequencer::kSteps; ++i) {
+    for (int i = 0; i < nsteps; ++i) {
         Step s;
         if (!used[i]) {
             s.rest = true;
@@ -178,20 +189,38 @@ inline bool import_midi_pattern(const std::uint8_t* data, std::size_t len,
             }
             const int root = 36; // C2
             s.note = static_cast<std::uint8_t>(
-                std::clamp(best_pitch - root, 0, 36));
+                std::clamp(best_pitch - root, 0, Sequencer::kMaxNote));
             s.accent = best_vel >= 100;
             s.slide = slide_st[i];
         }
         seq.set_bank_step(slot, i, s);
     }
+    seq.set_pattern_length(slot, nsteps);
     return true;
 }
 
-inline bool midi_dir_exists(const std::string& dir) {
-    DIR* d = ::opendir(dir.c_str());
-    if (!d) return false;
-    ::closedir(d);
-    return true;
+// One file, first 16 steps (kept for callers that import a single bar).
+inline bool import_midi_pattern(const std::uint8_t* data, std::size_t len,
+                                int slot, Sequencer& seq) {
+    int ppq = 0;
+    std::vector<MidiNote> notes;
+    if (!smf::parse(data, len, notes, ppq)) return false;
+    return import_notes_pattern(notes, ppq, slot, seq, 0);
+}
+
+// A filename like "A01-snake.mid" or "b16.mid" targets that slot directly.
+inline int midi_pattern_from_name(const std::string& name) {
+    if (name.size() < 2) return -1;
+    const char c = static_cast<char>(std::toupper(static_cast<unsigned char>(name[0])));
+    if (c < 'A' || c > 'K') return -1;
+    int n = 0, digits = 0;
+    for (std::size_t i = 1; i < name.size() && digits < 2; ++i) {
+        if (!std::isdigit(static_cast<unsigned char>(name[i]))) break;
+        n = n * 10 + (name[i] - '0');
+        ++digits;
+    }
+    if (digits == 0 || n < 1 || n > Sequencer::kSlots) return -1;
+    return (c - 'A') * Sequencer::kSlots + (n - 1);
 }
 
 inline std::string bank_base_dir() {
@@ -213,30 +242,58 @@ inline std::string midi_dir() {
     return bank_base_dir() + "/midi";
 }
 
-// Import every .mid in the folder into slots 0..7 (sorted by filename).
+inline bool is_midi_name(const std::string& name) {
+    const std::size_t dot = name.find_last_of('.');
+    if (dot == std::string::npos) return false;
+    std::string ext = name.substr(dot + 1);
+    std::transform(ext.begin(), ext.end(), ext.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return ext == "mid" || ext == "midi";
+}
+
+// True if the folder holds at least one .mid/.midi file. The import screen
+// uses it to decide whether a freshly mounted SD/USB is worth importing.
+inline bool has_midi_files(const std::string& dir) {
+    DIR* d = ::opendir(dir.c_str());
+    if (!d) return false;
+    bool found = false;
+    while (dirent* e = ::readdir(d)) {
+        if (e->d_name[0] == '.') continue;
+        if (is_midi_name(e->d_name)) { found = true; break; }
+    }
+    ::closedir(d);
+    return found;
+}
+
+inline bool midi_dir_exists(const std::string& dir) {
+    DIR* d = ::opendir(dir.c_str());
+    if (!d) return false;
+    ::closedir(d);
+    return true;
+}
+
+// Import every .mid in the folder into the 176-slot bank (A01..K16).
+// Each file becomes ONE pattern that plays its FULL length: an 8-bar file
+// is a single slot of 128 steps, not 8 fragments to chain. This is a PC —
+// patterns are as long as the music in them.
+// - "A01-snake.mid" targets A01.
+// - A file without a bank prefix fills the next free slot.
 // Returns the number of patterns imported.
-inline int import_midi_dir(Sequencer& seq) {
-    const std::string dir = midi_dir();
+inline int import_midi_dir(Sequencer& seq, const std::string& dir = midi_dir()) {
     DIR* d = ::opendir(dir.c_str());
     if (!d) return 0;
     std::vector<std::string> files;
     while (dirent* e = ::readdir(d)) {
         const std::string name = e->d_name;
-        const std::size_t dot = name.find_last_of('.');
-        if (dot == std::string::npos) continue;
-        const std::string ext = name.substr(dot + 1);
-        std::string el = ext;
-        std::transform(el.begin(), el.end(), el.begin(),
-                      [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        if (el != "mid" && el != "midi") continue;
+        if (!is_midi_name(name)) continue;
         files.push_back(name);
     }
     ::closedir(d);
     std::sort(files.begin(), files.end());
 
     int imported = 0;
+    int next_slot = 0;
     for (const auto& f : files) {
-        if (imported >= Sequencer::kPatterns) break;
         const std::string full = dir + "/" + f;
         std::FILE* fp = std::fopen(full.c_str(), "rb");
         if (!fp) continue;
@@ -248,11 +305,28 @@ inline int import_midi_dir(Sequencer& seq) {
         const std::size_t got = std::fread(buf.data(), 1, buf.size(), fp);
         std::fclose(fp);
         if (got != buf.size()) continue;
-        if (import_midi_pattern(buf.data(), buf.size(), imported, seq)) {
-            std::printf("atom-acid: imported %s -> PTN %d\n", f.c_str(), imported + 1);
-            ++imported;
-        } else {
+
+        int ppq = 0;
+        std::vector<MidiNote> notes;
+        if (!smf::parse(buf.data(), buf.size(), notes, ppq) ||
+            midi_total_steps(notes, ppq) <= 0) {
             std::fprintf(stderr, "atom-acid: could not parse %s\n", f.c_str());
+            continue;
+        }
+
+        int target = midi_pattern_from_name(f);
+        if (target < 0) target = next_slot;
+        if (target < 0 || target >= Sequencer::kPatterns) continue;
+
+        // The entire file goes into one slot and plays at full length.
+        if (import_notes_pattern(notes, ppq, target, seq, 0)) {
+            char nm[8];
+            Sequencer::format_pattern(target, nm, sizeof(nm));
+            const int len = Sequencer::pattern_length(target);
+            std::printf("atom-acid: imported %s -> %s (%d steps)\n",
+                        f.c_str(), nm, len);
+            ++imported;
+            next_slot = std::max(next_slot, target + 1);
         }
     }
     return imported;
