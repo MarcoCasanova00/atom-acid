@@ -191,8 +191,9 @@ inline int generate_song(Sequencer& seq, const GenParams& base, int first_slot =
 // rhythmically-crafted, musical lines that sit well as standalone acid riffs.
 // ---------------------------------------------------------------------------
 
-// Genre flavour. 0 = hardtekk, 1 = tekno, 2 = tribe, 3 = mental.
-enum GenreFlavor { GenreHardTekk = 0, GenreTekno, GenreTribe, GenreMental };
+// Genre flavour. 0 = hardtekk, 1 = tekno, 2 = tribe, 3 = mental, 4 = wail.
+enum GenreFlavor { GenreHardTekk = 0, GenreTekno, GenreTribe, GenreMental,
+                   GenreWail };
 
 // Write one genre pattern into `slot`, `steps` long (32 or 64).
 inline void generate_genre_pattern(Sequencer& seq, int slot, int steps,
@@ -299,28 +300,117 @@ inline void generate_genre_pattern(Sequencer& seq, int slot, int steps,
     seq.set_pattern_length(slot, n);
 }
 
+// Generate a long, wailing "siren" pattern. Very few notes, each held across
+// many steps (so it sustains in legato), gliding slowly between them over a
+// long span. This is the creepy, eerie long-note sound — not a bass riff.
+inline void generate_wail_pattern(Sequencer& seq, int slot, int steps,
+                                  std::uint32_t seed, int scale = 1,
+                                  int root = 0) {
+    Rng rng(seed);
+    const GenAnchors A = anchors_for(scale);
+    const int n = std::min(steps, Sequencer::kMaxSteps);
+
+    // A small set of widely-spaced "wail" pitches: root, high, higher, and a
+    // couple of eerie in-between tones. We hold each for a long run.
+    std::vector<int> notes = {0, A.high, A.high_third, A.super,
+                              A.b2 + 12, A.sixth + 12};
+    // Number of distinct wail notes in this pattern (3..5).
+    const int nwail = 3 + rng.pick(3);
+
+    // Split the span into runs; each run holds one note. Runs are long so the
+    // note sustains and the glide between them is audible.
+    std::vector<int> run_start(nwail), run_note(nwail), run_len(nwail);
+    int pos = 0;
+    for (int w = 0; w < nwail; ++w) {
+        run_start[w] = pos;
+        // Longer in the middle (a sustained cry), shorter at the ends.
+        const int base = n / nwail;
+        const int extra = (w == nwail / 2) ? (n / 6) : 0;
+        int len = base + extra + rng.pick(8) - 4;
+        if (w == nwail - 1) len = n - pos; // last run reaches the end
+        if (len < 8) len = 8;
+        run_len[w] = len;
+        // Pick a note; avoid immediate repeats; prefer the high register.
+        int note = notes[rng.pick(static_cast<int>(notes.size()))];
+        if (w > 0 && note == run_note[w - 1]) {
+            note = notes[rng.pick(static_cast<int>(notes.size()))];
+        }
+        run_note[w] = note;
+        pos += len;
+        if (pos >= n) break;
+    }
+    const int nrun = static_cast<int>(run_start.size());
+
+    for (int i = 0; i < n; ++i) {
+        // Which run are we in?
+        int w = 0;
+        for (int r = 0; r < nrun; ++r) {
+            if (i >= run_start[r]) w = r; else break;
+        }
+        Step s;
+        const int note = run_note[w];
+        s.note = static_cast<std::uint8_t>(
+            std::clamp(root + note, 0, Sequencer::kMaxNote));
+        s.rest = false;
+        // Strong, expressive velocity; accent at the start of each run.
+        s.velocity = (i == run_start[w]) ? 122 : 105;
+        s.accent = (i == run_start[w]);
+        // Always slide: the glide between runs is the wail itself.
+        s.slide = true;
+        seq.set_bank_step(slot, i, s);
+    }
+    // Resolve the very last note back toward the root for a satisfying loop.
+    const int last = n - 1;
+    Step l = seq.bank_step(slot, last);
+    l.note = static_cast<std::uint8_t>(std::clamp(root, 0, 36));
+    l.velocity = 115;
+    seq.set_bank_step(slot, last, l);
+    seq.set_pattern_length(slot, n);
+}
+
 // Fill all unused slots in the bank with genre patterns, starting at
 // `start_slot` (default: after the imported songs). Returns how many were
 // written. It never overwrites an existing (used) pattern.
 inline int populate_genre_bank(Sequencer& seq, int start_slot = 0) {
-    // Rotate genres across banks so the user gets a variety to audition.
+    // WAIL is the predominant character. Only a small slice of the empty bank
+    // gets the four riff genres (hardtekk/tekno/tribe/mental) for variety; the
+    // rest of the free slots are all long, sustained wail patterns.
     static const GenreFlavor flavors[4] = {
         GenreHardTekk, GenreTekno, GenreTribe, GenreMental
     };
+    const int riff_block = 8;   // 8 slots per riff genre (32 total)
     int written = 0;
     int slot = start_slot;
-    int count = 0;
-    while (slot < Sequencer::kPatterns) {
+
+    // Pass 1: a small slice of the four riff genres.
+    int slot_in_block = 0;
+    int genre_idx = 0;
+    while (slot < Sequencer::kPatterns && genre_idx < 4) {
         if (!Sequencer::used(slot)) {
-            const GenreFlavor f = flavors[count % 4];
-            // 32 steps for hardtekk/tekno/tribe, 64 for mental (more space).
-            const int steps = (f == GenreMental) ? 64 : 32;
+            const GenreFlavor f = flavors[genre_idx];
             const std::uint32_t seed = static_cast<std::uint32_t>(slot * 2654435761u) ^
                                        static_cast<std::uint32_t>(0x9E3779B9u);
-            generate_genre_pattern(seq, slot, steps, f, seed, 1 /*phrygian dom*/,
-                                   (count / 4) % 5 /*rotate root*/);
+            const int steps = (f == GenreMental) ? 64 : 32;
+            generate_genre_pattern(seq, slot, steps, f, seed, 1,
+                                   (slot / riff_block) % 5);
             ++written;
-            ++count;
+            ++slot_in_block;
+            if (slot_in_block >= riff_block) {
+                slot_in_block = 0;
+                ++genre_idx;
+            }
+        }
+        ++slot;
+    }
+
+    // Pass 2: everything remaining is WAIL (the bulk of the bank).
+    while (slot < Sequencer::kPatterns) {
+        if (!Sequencer::used(slot)) {
+            const std::uint32_t seed = static_cast<std::uint32_t>(slot * 2654435761u) ^
+                                       static_cast<std::uint32_t>(0x9E3779B9u);
+            generate_wail_pattern(seq, slot, 128, seed, 1,
+                                  (slot / 16) % 5);
+            ++written;
         }
         ++slot;
     }
