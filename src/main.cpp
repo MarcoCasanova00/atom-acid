@@ -463,8 +463,9 @@ std::string bank_path() {
         std::fprintf(f, "len %d\n", len);
         for (int s = 0; s < len; ++s) {
             const Step& st = rt.seq.bank_step(p, s);
-            std::fprintf(f, "step %d %d %d %d %d\n", s, st.note,
-                         st.accent ? 1 : 0, st.slide ? 1 : 0, st.rest ? 1 : 0);
+            std::fprintf(f, "step %d %d %d %d %d %d %d\n", s, st.note,
+                         st.accent ? 1 : 0, st.slide ? 1 : 0, st.rest ? 1 : 0,
+                         st.velocity, st.gate);
         }
     }
     std::fclose(f);
@@ -525,9 +526,20 @@ std::string bank_path() {
             if (std::sscanf(line, "%*s %d", &l) == 1 && cur_pat >= 0)
                 rt.seq.set_pattern_length(cur_pat, l);
         } else if (!std::strcmp(key, "step")) {
-            int i, n, acc, sli, rst;
-            if (std::sscanf(line, "%*s %d %d %d %d %d", &i, &n, &acc, &sli, &rst) == 5 &&
-                cur_pat >= 0) {
+            int i, n, acc, sli, rst, vel, gate;
+            // New format: 7 fields (incl. velocity + gate). Old: 5.
+            if (std::sscanf(line, "%*s %d %d %d %d %d %d %d",
+                            &i, &n, &acc, &sli, &rst, &vel, &gate) == 7) {
+                if (cur_pat >= 0) {
+                    rt.seq.set_bank_step(cur_pat, i, Step{
+                        static_cast<std::uint8_t>(std::clamp(n, 0, Sequencer::kMaxNote)),
+                        acc != 0, sli != 0, rst != 0,
+                        static_cast<std::uint8_t>(std::clamp(vel, 0, 127)),
+                        static_cast<std::uint8_t>(std::clamp(gate, 0, 127))});
+                }
+            } else if (std::sscanf(line, "%*s %d %d %d %d %d",
+                                   &i, &n, &acc, &sli, &rst) == 5 &&
+                       cur_pat >= 0) {
                 rt.seq.set_bank_step(cur_pat, i, Step{
                     static_cast<std::uint8_t>(std::clamp(n, 0, Sequencer::kMaxNote)),
                     acc != 0, sli != 0, rst != 0});

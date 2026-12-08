@@ -256,7 +256,8 @@ struct Voice {
         tone_coeff_ = 1.0f - std::exp(-2.0f * kPi * 2600.0f / std::max(sample_rate, 1.0f));
     }
 
-    void note_on(float note, bool use_slide, bool use_accent) {
+    void note_on(float note, bool use_slide, bool use_accent,
+                 float vel = 0.82f) {
         target_freq = note_hz(note);
         slide = use_slide;
         accent = use_accent;
@@ -264,18 +265,18 @@ struct Voice {
         filter_env.decay_s = use_accent
             ? decay_s + (std::min(decay_s, 0.25f) - decay_s) * accent_amount
             : decay_s;
+        // Velocity shapes loudness (0..1); an accent also lifts it.
+        velocity = std::clamp(vel * (use_accent ? 1.12f : 1.0f), 0.2f, 1.0f);
         // True 303 legato: a slide note glides into the new pitch without
         // restarting the envelopes, so the body carries across the step.
         const bool silent = amp_env.state == Env::Idle || amp_env.value < 0.01f;
         if (!use_slide) {
             freq = target_freq;
             inc_ = freq * inv_sr_;
-            velocity = use_accent ? 1.0f : 0.82f;
             filter_env.trigger();
             amp_env.trigger();
         } else if (silent) {
             // Sliding into a note from silence still has to make a sound.
-            velocity = use_accent ? 1.0f : 0.82f;
             filter_env.trigger();
             amp_env.trigger();
         }

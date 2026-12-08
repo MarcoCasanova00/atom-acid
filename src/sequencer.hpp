@@ -19,6 +19,8 @@ struct Step {
     bool accent = false;
     bool slide = false;
     bool rest = false;
+    std::uint8_t velocity = 100; // 0..127 MIDI velocity (dynamics)
+    std::uint8_t gate = 127;     // 0..127 note length within the step (staccato..legato)
 };
 
 struct Knobs {
@@ -209,6 +211,11 @@ public:
             return true;
         }
         ++tick_;
+        // If a note has a short gate, release it partway through this step.
+        if (!silent && gate_ticks_ > 0 && tick_ >= gate_ticks_) {
+            voice.note_off();
+            gate_ticks_ = -1;
+        }
         if (tick_ < ticks_per_step()) return false;
         tick_ = 0;
         // Wrap at the pattern's own length: a 128-step imported line plays
@@ -222,6 +229,7 @@ public:
         const Step& s = steps_[step_];
         if (s.rest) {
             voice.note_off();
+            gate_ticks_ = -1;
             return;
         }
         // Global octave transpose: shift every step by -2..+2 octaves.
@@ -229,7 +237,13 @@ public:
             knobs.root_note + static_cast<float>(s.note) +
             static_cast<float>(transpose_oct * 12),
             0.0f, 127.0f);
-        voice.note_on(midi, s.slide || legato, s.accent);
+        const float vel = static_cast<float>(s.velocity) / 127.0f;
+        voice.note_on(midi, s.slide || legato, s.accent, vel);
+        // Schedule a note-off partway through the step if the gate is short
+        // (staccato). gate 127 = full step, lower = cut earlier.
+        const int g = s.gate;
+        gate_ticks_ = (g >= 124) ? -1
+            : std::max(1, (g * ticks_per_step()) / 127);
     }
 
     void set_step_note(int i, std::uint8_t note) {
@@ -274,6 +288,7 @@ private:
     int length_ = kSteps;
     int step_ = 0;
     int tick_ = 0;
+    int gate_ticks_ = -1; // when to cut the current note short (-1 = off)
     bool running_ = false;
     bool armed_ = false; // waiting for the first external clock after START
 };

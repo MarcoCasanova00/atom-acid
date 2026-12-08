@@ -154,12 +154,12 @@ inline bool import_notes_pattern(const std::vector<MidiNote>& notes, int ppq,
     const int nsteps = std::min(total - step_offset, Sequencer::kMaxSteps);
     if (nsteps <= 0) return false;
 
-    struct Placement { int step; int pitch; int vel; };
+    struct Placement { int step; int pitch; int vel; double end; };
     std::vector<Placement> placed;
     for (const auto& n : notes) {
         const int idx = static_cast<int>(std::lround(n.start / step_len)) - step_offset;
         if (idx < 0 || idx >= nsteps) continue;
-        placed.push_back({idx, n.pitch, n.vel});
+        placed.push_back({idx, n.pitch, n.vel, n.end});
     }
     if (placed.empty()) return false;
 
@@ -182,16 +182,32 @@ inline bool import_notes_pattern(const std::vector<MidiNote>& notes, int ppq,
             s.rest = true;
         } else {
             int best_pitch = 0, best_vel = 0;
+            double best_end = 0.0;
             bool first = true;
             for (const auto& pl : placed) {
                 if (pl.step != i) continue;
-                if (first || pl.vel > best_vel) { best_pitch = pl.pitch; best_vel = pl.vel; first = false; }
+                if (first || pl.vel > best_vel) {
+                    best_pitch = pl.pitch; best_vel = pl.vel;
+                    best_end = pl.end; first = false;
+                }
             }
             const int root = 36; // C2
             s.note = static_cast<std::uint8_t>(
                 std::clamp(best_pitch - root, 0, Sequencer::kMaxNote));
             s.accent = best_vel >= 100;
+            s.velocity = static_cast<std::uint8_t>(std::clamp(best_vel, 0, 127));
             s.slide = slide_st[i];
+            // Gate = note length as a fraction of the step, 0..127
+            // (127 = full step / legato). Captured from the note's actual
+            // duration so staccato notes play short and long notes ring.
+            if (s.slide) {
+                s.gate = 127; // a slide holds across the step
+            } else {
+                const double note_start = static_cast<double>(i) * step_len;
+                const double step_frac = (best_end - note_start) / step_len;
+                s.gate = static_cast<std::uint8_t>(
+                    std::clamp(static_cast<int>(step_frac * 127.0), 8, 127));
+            }
         }
         seq.set_bank_step(slot, i, s);
     }
