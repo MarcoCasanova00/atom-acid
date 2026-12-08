@@ -1204,6 +1204,10 @@ int main(int argc, char** argv) {
         n_imp = import_midi_dir(rt.seq);
         if (n_imp > 0) save_bank(rt);
     }
+    // Fill the remaining slots with genre acid riffs (hardtekk/tekno/tribe/
+    // mental) so the whole bank is playable, not just the imported MIDI.
+    const int n_gen = populate_genre_bank(rt.seq, n_imp);
+    if (n_gen > 0) save_bank(rt);
     // Play imported songs at their own tempo, not the box's default.
     if (n_imp > 0 && rt.seq.import_tempo > 0.0f)
         rt.base_bpm.store(rt.seq.import_tempo);

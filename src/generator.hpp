@@ -185,4 +185,146 @@ inline int generate_song(Sequencer& seq, const GenParams& base, int first_slot =
     return 5;
 }
 
+// ---------------------------------------------------------------------------
+// Genre-aware acid pattern generation for hardtekk / tekno / tribe / mental.
+// Unlike the 16-step random generator, these produce longer (32 or 64 step),
+// rhythmically-crafted, musical lines that sit well as standalone acid riffs.
+// ---------------------------------------------------------------------------
+
+// Genre flavour. 0 = hardtekk, 1 = tekno, 2 = tribe, 3 = mental.
+enum GenreFlavor { GenreHardTekk = 0, GenreTekno, GenreTribe, GenreMental };
+
+// Write one genre pattern into `slot`, `steps` long (32 or 64).
+inline void generate_genre_pattern(Sequencer& seq, int slot, int steps,
+                                   GenreFlavor flavor, std::uint32_t seed,
+                                   int scale = 1, int root = 0) {
+    Rng rng(seed);
+    const GenAnchors A = anchors_for(scale);
+    const int n = std::min(steps, Sequencer::kMaxSteps);
+
+    // Per-genre note pools (semitones above root).
+    std::vector<int> pool;
+    // Per-genre active-step pattern: 1 = likely note, 0 = likely rest.
+    // Hardtekk = dense, driving, four-on-floor feel with offbeat accents.
+    static const bool htk[64] = {
+        1,0,1,0, 1,0,1,0, 1,0,1,0, 1,0,1,0,
+        1,0,1,0, 1,0,1,0, 1,0,1,0, 1,0,1,0,
+        1,0,1,0, 1,0,1,0, 1,0,1,0, 1,0,1,0,
+        1,0,1,0, 1,0,1,0, 1,0,1,0, 1,0,1,0,
+    };
+    // Tekno = rolling 16ths, synco, with space.
+    static const bool tek[64] = {
+        1,1,0,1, 1,0,1,1, 0,1,1,0, 1,1,0,1,
+        1,1,0,1, 1,0,1,1, 0,1,1,0, 1,1,0,1,
+        1,1,0,1, 1,0,1,1, 0,1,1,0, 1,1,0,1,
+        1,1,0,1, 1,0,1,1, 0,1,1,0, 1,1,0,1,
+    };
+    // Tribe = hypnotic, polyrhythm-ish, sparser, off-beat weight.
+    static const bool tri[64] = {
+        1,0,0,1, 0,1,0,0, 1,0,0,1, 0,1,0,0,
+        1,0,0,1, 0,1,0,0, 1,0,0,1, 0,1,0,0,
+        1,0,0,1, 0,1,0,0, 1,0,0,1, 0,1,0,0,
+        1,0,0,1, 0,1,0,0, 1,0,0,1, 0,1,0,0,
+    };
+    // Mental = sparse, eerie, long gaps, dissonant leaps.
+    static const bool men[64] = {
+        1,0,0,0, 1,0,0,1, 0,0,0,0, 1,0,0,0,
+        1,0,0,0, 1,0,0,1, 0,0,0,0, 1,0,0,0,
+        1,0,0,0, 1,0,0,1, 0,0,0,0, 1,0,0,0,
+        1,0,0,0, 1,0,0,1, 0,0,0,0, 1,0,0,0,
+    };
+    // All tri-state: 0 rest, 1 note, 2 forced note.
+    static const int* gen_dense[] = {nullptr, nullptr, nullptr, nullptr};
+    (void)gen_dense;
+
+    if (flavor == GenreHardTekk) {
+        pool = {0, 0, A.b2, A.third, A.fifth, A.fifth, A.high, A.high_third,
+                A.sixth, A.seventh, A.high, A.high_b2};
+    } else if (flavor == GenreTekno) {
+        pool = {0, 0, A.b2, A.third, A.fifth, A.fifth, A.high, A.high_third,
+                A.fourth, A.seventh, A.high, A.high};
+    } else if (flavor == GenreTribe) {
+        pool = {0, 0, 0, A.b2, A.third, A.fifth, A.fifth, A.sixth,
+                A.seventh, A.high, A.high};
+    } else {
+        pool = {0, A.b2, A.b2, A.third, A.fifth, A.seventh, A.high,
+                A.high_b2, A.high_third, A.super};
+    }
+
+    int last_active = 0;
+    int prev = 0;
+    for (int i = 0; i < n; ++i) {
+        const bool active = (flavor == GenreHardTekk) ? htk[i] :
+                            (flavor == GenreTekno)   ? tek[i] :
+                            (flavor == GenreTribe)   ? tri[i] : men[i];
+        Step s;
+        if (!active) {
+            s.rest = true;
+            // Hardtekk: keep the root thumping on the 1 and 3 of each bar.
+            if (flavor == GenreHardTekk && (i % 16 == 0 || i % 16 == 8)) {
+                s.rest = false;
+                s.note = static_cast<std::uint8_t>(std::clamp(root, 0, 36));
+                s.accent = true;
+                s.velocity = 127;
+                prev = root;
+            }
+        } else {
+            int note = pool[rng.pick(static_cast<int>(pool.size()))];
+            if (note == prev && rng.unit() > 0.4f)
+                note = (rng.unit() > 0.5f) ? A.b2 : A.third;
+            prev = note;
+            s.note = static_cast<std::uint8_t>(
+                std::clamp(root + note, 0, Sequencer::kMaxNote));
+            const int vel = 100 + rng.pick(28);
+            s.velocity = static_cast<std::uint8_t>(vel);
+            s.accent = (i == 0) || vel >= 112 || (i % 16 == 0);
+            // Hardtekk/tekno glide a lot; tribe less; mental glides into its
+            // sparse notes for the eerie effect.
+            s.slide = (flavor == GenreMental) ? (rng.unit() < 0.5f)
+                     : (rng.unit() < (flavor == GenreTribe ? 0.45f : 0.75f));
+            last_active = i;
+        }
+        seq.set_bank_step(slot, i, s);
+    }
+
+    // Loop closure: resolve the last note to the root (satisfying loop).
+    if (last_active > 0) {
+        Step last = seq.bank_step(slot, last_active);
+        last.note = static_cast<std::uint8_t>(std::clamp(root, 0, 36));
+        last.accent = true;
+        last.slide = true;
+        last.velocity = 120;
+        seq.set_bank_step(slot, last_active, last);
+    }
+    seq.set_pattern_length(slot, n);
+}
+
+// Fill all unused slots in the bank with genre patterns, starting at
+// `start_slot` (default: after the imported songs). Returns how many were
+// written. It never overwrites an existing (used) pattern.
+inline int populate_genre_bank(Sequencer& seq, int start_slot = 0) {
+    // Rotate genres across banks so the user gets a variety to audition.
+    static const GenreFlavor flavors[4] = {
+        GenreHardTekk, GenreTekno, GenreTribe, GenreMental
+    };
+    int written = 0;
+    int slot = start_slot;
+    int count = 0;
+    while (slot < Sequencer::kPatterns) {
+        if (!Sequencer::used(slot)) {
+            const GenreFlavor f = flavors[count % 4];
+            // 32 steps for hardtekk/tekno/tribe, 64 for mental (more space).
+            const int steps = (f == GenreMental) ? 64 : 32;
+            const std::uint32_t seed = static_cast<std::uint32_t>(slot * 2654435761u) ^
+                                       static_cast<std::uint32_t>(0x9E3779B9u);
+            generate_genre_pattern(seq, slot, steps, f, seed, 1 /*phrygian dom*/,
+                                   (count / 4) % 5 /*rotate root*/);
+            ++written;
+            ++count;
+        }
+        ++slot;
+    }
+    return written;
+}
+
 } // namespace acid
