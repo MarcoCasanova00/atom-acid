@@ -200,7 +200,7 @@ struct Voice {
     // 70 ms is long enough to hear as a glide across a 16th note. The per-sample
     // coefficient is derived from this in configure(), so it is sample-rate
     // independent (48 kHz here, 44.1 kHz in the sim).
-    float slide_time_s = 0.070f;
+    float slide_time_s = 0.14f;
     float slide_coeff = 0.0006f;
 
     float cutoff_base = 1400.0f; // TB-style: resonant, squelchy

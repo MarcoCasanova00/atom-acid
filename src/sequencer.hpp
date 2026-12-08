@@ -278,6 +278,9 @@ public:
     int pattern = 0;
     // Global transpose in octaves (-2..+2). Applied to every triggered step.
     int transpose_oct = 0;
+    // Tempo read from the imported MIDI file (BPM), 0 if unknown/unset.
+    // Applied as the play tempo so a song doesn't run at the wrong speed.
+    float import_tempo = 0.0f;
 
 private:
     static bool kUsed[kPatterns];

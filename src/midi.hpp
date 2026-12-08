@@ -43,8 +43,11 @@ inline std::uint32_t read_vlq(const std::uint8_t* d, std::size_t max,
 }
 
 inline bool parse(const std::uint8_t* d, std::size_t len,
-                 std::vector<MidiNote>& out, int& ppq_out) {
+                 std::vector<MidiNote>& out, int& ppq_out,
+                 double* tempo_bpm = nullptr,
+                 std::vector<float>* bends = nullptr) {
     out.clear();
+    if (bends) bends->clear();
     if (len < 14) return false;
     if (d[0] != 'M' || d[1] != 'T' || d[2] != 'h' || d[3] != 'd') return false;
     const int division = (d[12] << 8) | d[13];
@@ -53,6 +56,7 @@ inline bool parse(const std::uint8_t* d, std::size_t len,
     const int format = (d[8] << 8) | d[9];
     if (format > 1) return false; // format 2 not supported
     ppq_out = division;
+    if (tempo_bpm && *tempo_bpm <= 0.0) *tempo_bpm = 120.0; // default
 
     std::size_t p = 14;
     for (int t = 0; t < ntrks && p < len; ++t) {
@@ -75,10 +79,18 @@ inline bool parse(const std::uint8_t* d, std::size_t len,
             const std::uint8_t st = d[p++];
             if (st == 0xFF) { // meta event
                 if (p >= static_cast<std::size_t>(end - d)) break;
-                ++p; // type
+                const std::uint8_t mtype = d[p++];
                 std::size_t mq = p;
                 const std::uint32_t mlen =
                     read_vlq(d, static_cast<std::size_t>(end - d), mq);
+                // Tempo (0x51): 3 bytes, microseconds per quarter note.
+                if (mtype == 0x51 && mlen >= 3 && tempo_bpm) {
+                    const std::uint32_t us =
+                        (static_cast<std::uint32_t>(d[mq]) << 16) |
+                        (static_cast<std::uint32_t>(d[mq + 1]) << 8) |
+                        static_cast<std::uint32_t>(d[mq + 2]);
+                    if (us > 0) *tempo_bpm = 60000000.0 / us;
+                }
                 p = mq + mlen;
                 if (p > static_cast<std::size_t>(end - d)) return false;
             } else if (st == 0xF0 || st == 0xF7) { // sysex
@@ -111,7 +123,20 @@ inline bool parse(const std::uint8_t* d, std::size_t len,
                             }
                         }
                     }
-                } else if (hi == 0xA || hi == 0xB || hi == 0xE) {
+                } else if (hi == 0xE) { // pitch-bend: 2 bytes, 14-bit signed
+                    if (p + 2 > static_cast<std::size_t>(end - d)) return false;
+                    if (bends) {
+                        const int lsb = d[p];
+                        const int msb = d[p + 1];
+                        const int v = (msb << 7) | lsb;
+                        const float cents = (v - 8192) * (100.0f / 8192.0f);
+                        // Store bend at its tick so slides can be detected from it.
+                        bends->push_back(static_cast<float>(abs_ticks));
+                        bends->push_back(cents);
+                    }
+                    p += 2;
+                    if (p > static_cast<std::size_t>(end - d)) return false;
+                } else if (hi == 0xA || hi == 0xB) {
                     p += 2;
                     if (p > static_cast<std::size_t>(end - d)) return false;
                 } else if (hi == 0xC || hi == 0xD) {
@@ -142,9 +167,12 @@ inline int midi_total_steps(const std::vector<MidiNote>& notes, int ppq) {
 // Convert parsed MIDI notes into ONE pattern slot at FULL length.
 // The pattern's length is set to the file's actual step count, so an 8-bar
 // melody plays all 128 steps in a single slot instead of being cut to 16.
+// bends is an optional flat list of {tick, cents} pitch-bend events used to
+// detect slides that were written as bends rather than overlapping notes.
 // Returns true if any step was written.
 inline bool import_notes_pattern(const std::vector<MidiNote>& notes, int ppq,
-                                 int slot, Sequencer& seq, int step_offset = 0) {
+                                 int slot, Sequencer& seq, int step_offset = 0,
+                                 const std::vector<float>* bends = nullptr) {
     if (notes.empty() || ppq <= 0) return false;
     const double step_len = static_cast<double>(ppq) / 4.0; // one 16th
     if (step_len <= 0.0) return false;
@@ -173,6 +201,24 @@ inline bool import_notes_pattern(const std::vector<MidiNote>& notes, int ppq,
         if (idx < 0 || idx >= nsteps) continue;
         for (const auto& o : notes) {
             if (o.start < n.start - 1e-9 && o.end >= n.start) { slide_st[idx] = true; break; }
+        }
+    }
+    // Slides can also be written as pitch-bend rather than overlapping notes
+    // (common in acid/hardtek leads). A bend of enough magnitude near a note
+    // start marks that step as a slide too.
+    if (bends && bends->size() >= 2) {
+        for (int i = 0; i < nsteps; ++i) {
+            if (slide_st[i]) continue;
+            const double step_start_ticks = static_cast<double>(i) * step_len;
+            const double window = step_len * 0.75;
+            bool bent = false;
+            for (std::size_t b = 0; b + 1 < bends->size(); b += 2) {
+                const double tick = (*bends)[b];
+                if (tick < step_start_ticks - window) continue;
+                if (tick > step_start_ticks + window) break; // bends sorted by tick
+                if (std::abs((*bends)[b + 1]) > 25.0f) { bent = true; break; }
+            }
+            if (bent) slide_st[i] = true;
         }
     }
 
@@ -324,23 +370,27 @@ inline int import_midi_dir(Sequencer& seq, const std::string& dir = midi_dir()) 
 
         int ppq = 0;
         std::vector<MidiNote> notes;
-        if (!smf::parse(buf.data(), buf.size(), notes, ppq) ||
+        double tempo = 0.0;
+        std::vector<float> bends;
+        if (!smf::parse(buf.data(), buf.size(), notes, ppq, &tempo, &bends) ||
             midi_total_steps(notes, ppq) <= 0) {
             std::fprintf(stderr, "atom-acid: could not parse %s\n", f.c_str());
             continue;
         }
+        // Remember the file's tempo so the song plays at its intended speed.
+        if (tempo >= 40.0 && tempo <= 300.0) seq.import_tempo = static_cast<float>(tempo);
 
         int target = midi_pattern_from_name(f);
         if (target < 0) target = next_slot;
         if (target < 0 || target >= Sequencer::kPatterns) continue;
 
         // The entire file goes into one slot and plays at full length.
-        if (import_notes_pattern(notes, ppq, target, seq, 0)) {
+        if (import_notes_pattern(notes, ppq, target, seq, 0, &bends)) {
             char nm[8];
             Sequencer::format_pattern(target, nm, sizeof(nm));
             const int len = Sequencer::pattern_length(target);
-            std::printf("atom-acid: imported %s -> %s (%d steps)\n",
-                        f.c_str(), nm, len);
+            std::printf("atom-acid: imported %s -> %s (%d steps, %.0f bpm)\n",
+                        f.c_str(), nm, len, tempo);
             ++imported;
             next_slot = std::max(next_slot, target + 1);
         }

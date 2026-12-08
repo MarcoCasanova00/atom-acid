@@ -1003,7 +1003,11 @@ int run_import_menu(Runtime& rt, std::atomic<bool>* quit) {
     draw_import_screen(fb, 1, folder, 0, 0);
     fb.flush();
     const int imported = import_midi_dir(rt.seq, folder);
-    if (imported > 0) save_bank(rt);
+    if (imported > 0) {
+        if (rt.seq.import_tempo > 0.0f)
+            rt.base_bpm.store(rt.seq.import_tempo);
+        save_bank(rt);
+    }
 
     for (;;) {
         if (quit && quit->load()) return imported;
@@ -1191,12 +1195,18 @@ int main(int argc, char** argv) {
     // bank from them fresh each boot so every file is ONE full-length pattern
     // and no stale fragments from older builds accumulate. With no midi files
     // we keep whatever bank was saved.
+    int n_imp = 0;
     if (has_midi_files(midi_dir())) {
         rt.seq.clear_bank();
-        if (import_midi_dir(rt.seq) > 0) save_bank(rt);
-    } else if (import_midi_dir(rt.seq) > 0) {
-        save_bank(rt);
+        n_imp = import_midi_dir(rt.seq);
+        if (n_imp > 0) save_bank(rt);
+    } else {
+        n_imp = import_midi_dir(rt.seq);
+        if (n_imp > 0) save_bank(rt);
     }
+    // Play imported songs at their own tempo, not the box's default.
+    if (n_imp > 0 && rt.seq.import_tempo > 0.0f)
+        rt.base_bpm.store(rt.seq.import_tempo);
     g_quit = &rt.quit;
     std::signal(SIGINT, on_signal);
     std::signal(SIGTERM, on_signal);
