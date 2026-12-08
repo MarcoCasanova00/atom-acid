@@ -1,0 +1,866 @@
+// Mode select + recorder for atom-acid (same amber/fb aesthetic).
+#pragma once
+
+#include "ui.hpp"
+#include "input.hpp"
+
+#include <algorithm>
+#include <atomic>
+#include <cctype>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
+#include <dirent.h>
+#include <fcntl.h>
+#include <linux/input.h>
+#include <poll.h>
+#include <signal.h>
+#include <string>
+#include <sys/ioctl.h>
+#include <sys/stat.h>
+#include <sys/statvfs.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <linux/kd.h>
+#include <unistd.h>
+#include <vector>
+
+namespace acid {
+
+// Switches the VT the app runs on into GRAPHICS mode so nothing (kernel
+// messages, console text, login prompts) can draw over the framebuffer app.
+// Restores the text mode when the app exits.
+class VtGraphics {
+public:
+    bool enter(const char* tty_path = "/dev/tty1") {
+        fd_ = ::open(tty_path, O_RDWR | O_CLOEXEC);
+        if (fd_ < 0) return false;
+        if (::ioctl(fd_, KDSETMODE, KD_GRAPHICS) < 0) {
+            ::close(fd_);
+            fd_ = -1;
+            return false;
+        }
+        ::ioctl(fd_, KDSETMODE, KD_GRAPHICS);
+        return true;
+    }
+    ~VtGraphics() {
+        if (fd_ >= 0) {
+            ::ioctl(fd_, KDSETMODE, KD_TEXT);
+            ::close(fd_);
+        }
+    }
+private:
+    int fd_ = -1;
+};
+
+enum class ModeChoice { Acid = 0, Recorder = 1, Import = 2 };
+enum class SaveChoice { Disk = 0, Sd = 1 };
+
+struct KeyEvent { int code = 0; int value = 0; };
+
+inline bool dev_is_keyboard_capable(int fd) {
+    unsigned char evbit[(EV_MAX + 7) / 8] = {0};
+    if (::ioctl(fd, EVIOCGBIT(0, sizeof(evbit)), evbit) < 0) return false;
+    if (!(evbit[EV_KEY / 8] & (1u << (EV_KEY % 8)))) return false;
+    unsigned char keybit[(KEY_MAX + 7) / 8] = {0};
+    if (::ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(keybit)), keybit) < 0) return false;
+    auto has = [&](int code) { return (keybit[code / 8] & (1u << (code % 8))) != 0; };
+    if (!has(KEY_ENTER) && !has(KEY_KPENTER)) return false;
+    return has(KEY_A) || has(KEY_KP0) || has(KEY_KPPLUS) || has(KEY_SPACE);
+}
+
+inline bool dev_has_numpad(int fd) {
+    unsigned char keybit[(KEY_MAX + 7) / 8] = {0};
+    if (::ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(keybit)), keybit) < 0) return false;
+    auto has = [&](int code) { return (keybit[code / 8] & (1u << (code % 8))) != 0; };
+    return has(KEY_KPPLUS) || has(KEY_KP0);
+}
+
+inline std::string find_keyboard_dev() {
+    const char* env = std::getenv("ATOM_KEYBOARD");
+    if (env && *env) return env;
+    DIR* d = ::opendir("/dev/input");
+    if (!d) return "";
+    std::string best_kbd, best_keypad;
+    char name[256];
+    while (dirent* e = ::readdir(d)) {
+        if (std::strncmp(e->d_name, "event", 5) != 0) continue;
+        const std::string path = std::string("/dev/input/") + e->d_name;
+        const int fd = ::open(path.c_str(), O_RDONLY | O_NONBLOCK);
+        if (fd < 0) continue;
+        if (dev_is_keyboard_capable(fd)) {
+            std::memset(name, 0, sizeof(name));
+            ::ioctl(fd, EVIOCGNAME(sizeof(name) - 1), name);
+            const std::string n = name;
+            const bool internal = n.find("Translated") != std::string::npos;
+            if (dev_has_numpad(fd)) { if (best_keypad.empty()) best_keypad = path; }
+            else if (!internal && best_kbd.empty()) best_kbd = path;
+            else if (best_kbd.empty()) best_kbd = path;
+        }
+        ::close(fd);
+    }
+    ::closedir(d);
+    // Prefer USB keypad (common for this project), then keyboard.
+    if (!best_keypad.empty()) return best_keypad;
+    return best_kbd;
+}
+
+class KeyReader {
+public:
+    bool open() { return in_.open_all(); }
+    bool poll(KeyEvent& out, int timeout_ms) {
+        int code = 0, value = 0;
+        if (!in_.poll(timeout_ms, code, value)) return false;
+        out.code = code;
+        out.value = value;
+        return true;
+    }
+private:
+    KeyboardInput in_;
+};
+
+inline void draw_mode_menu(Canvas& c, int sel) {
+    const int W = c.w, H = c.h;
+    c.clear(0);
+    c.rect(0, 0, W, 30, 1);
+    c.text(8, 8, "ATOM ACID", 3, 2);
+    c.text(560, 11, "VOIDBOOK", 2, 1);
+    c.rect(0, 30, W, 2, 5);
+
+    c.text(120, 66, "CHOOSE MODE:", 4, 3);
+
+    const char* opts[3] = {"RECORDER", "ACID BOX", "IMPORT MIDI"};
+    for (int i = 0; i < 3; ++i) {
+        const bool on = (i == sel);
+        const int y = 140 + i * 66;
+        c.rect(120, y - 10, 420, 52, on ? 3 : 1);
+        draw_ring_seg(c, 150, y + 16, 10, 16, 0, 360, on ? 4 : 5);
+        if (on) draw_disc(c, 150, y + 16, 7, 0);
+        c.text(190, y + 4, opts[i], on ? 0 : 4, 3);
+    }
+
+    c.rect(0, H - 16, W, 2, 5);
+    c.text(8, H - 14, "UP/DOWN SELECT   ENTER CONFIRM   A=ACID R=REC I=IMPORT   (AUTO: ACID BOX)", 3, 1);
+}
+
+// Import screen: SCANNING -> IMPORTING -> DONE. The caller feeds it the folder
+// it picked and the number of patterns written. Any key returns to the menu.
+inline void draw_import_screen(Canvas& c, int state, const std::string& folder,
+                               int imported, int seconds) {
+    const int W = c.w, H = c.h;
+    c.clear(0);
+    c.rect(0, 0, W, 30, 1);
+    c.text(8, 8, "ATOM ACID", 3, 2);
+    c.text(520, 11, "IMPORT MIDI", 4, 2);
+    c.rect(0, 30, W, 2, 5);
+
+    c.text(120, 80, state == 0 ? "WAITING FOR SD / USB..." :
+                         (state == 1 ? "IMPORTING..." : "IMPORT DONE"), 4, 3);
+
+    if (!folder.empty()) {
+        c.text(88, 130, ("FOLDER " + folder).c_str(), 4, 1);
+    }
+
+    if (state == 0) {
+        char b[80];
+        std::snprintf(b, sizeof(b), "%ds  (ENTER = USE INTERNAL FOLDER)", seconds);
+        c.text(120, 200, b, 3, 2);
+        c.text(80, 300, "PUT .mid FILES IN  <SD>/midi  OR  /var/lib/atom-acid/midi", 4, 1);
+        c.text(80, 324, "NAMES A01..K16 TARGET A SLOT:  A01-snake.mid  C05.mid", 4, 1);
+    } else if (state == 1) {
+        c.text(120, 200, "READING FILES, BUILDING PATTERNS...", 3, 2);
+    } else {
+        char b[80];
+        std::snprintf(b, sizeof(b), "%d PATTERN%s WRITTEN  (A01..K16)", imported,
+                     imported == 1 ? "" : "S");
+        c.text(120, 200, b, 3, 2);
+        c.text(120, 270, imported > 0 ? "BANK SAVED." : "NOTHING FOUND - CHECK FILES.", 4, 2);
+        c.rect(0, H - 16, W, 2, 5);
+        c.text(8, H - 14, "PRESS ANY KEY TO RETURN TO MENU", 3, 1);
+    }
+}
+
+inline std::string home_dir() {
+    const char* h = std::getenv("HOME");
+    if (h && *h) return h;
+    return "/home/void-m";
+}
+
+inline bool dir_exists(const std::string& p) {
+    struct stat st{};
+    return ::stat(p.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+inline bool ensure_dir(const std::string& p) {
+    if (dir_exists(p)) return true;
+    return ::mkdir(p.c_str(), 0755) == 0 || errno == EEXIST;
+}
+
+// Find a mounted SD/removable target. Returns mountpoint or empty.
+inline std::string find_sd_mount() {
+    // check common mount roots
+    const char* roots[] = {"/run/media", "/media", "/mnt"};
+    for (const char* root : roots) {
+        DIR* d = ::opendir(root);
+        if (!d) continue;
+        // /run/media/<user>/<label> or /media/<label>
+        std::vector<std::string> level1;
+        while (dirent* e = ::readdir(d)) {
+            if (e->d_name[0] == '.') continue;
+            level1.push_back(std::string(root) + "/" + e->d_name);
+        }
+        ::closedir(d);
+        for (auto& p : level1) {
+            if (dir_exists(p)) {
+                // if it looks like a mountpoint with subdirs (run/media/user/LABEL)
+                DIR* d2 = ::opendir(p.c_str());
+                if (!d2) continue;
+                bool has_sub = false;
+                while (dirent* e = ::readdir(d2)) {
+                    if (e->d_name[0] == '.') continue;
+                    std::string sub = p + "/" + e->d_name;
+                    if (dir_exists(sub)) { has_sub = true; return sub; }
+                }
+                ::closedir(d2);
+                if (!has_sub) return p; // /media/LABEL style
+            }
+        }
+    }
+    // fallback: parse /proc/mounts for mmcblk or removable sd
+    std::FILE* f = std::fopen("/proc/mounts", "r");
+    if (f) {
+        char dev[256], mnt[256], fs[64];
+        while (std::fscanf(f, "%255s %255s %63s %*[^\n]\n", dev, mnt, fs) == 3) {
+            if (std::strstr(dev, "mmcblk") && std::strstr(dev, "p")) { std::fclose(f); return mnt; }
+        }
+        std::fclose(f);
+    }
+    return "";
+}
+
+inline std::string timestamp() {
+    std::time_t t = std::time(nullptr);
+    std::tm tm{};
+    localtime_r(&t, &tm);
+    char buf[64];
+    std::strftime(buf, sizeof(buf), "%Y%m%d-%H%M%S", &tm);
+    return buf;
+}
+
+// ---- recorded-take browser -------------------------------------------------
+struct Take {
+    std::string path;
+    std::string name;
+    long long size = 0;
+    int seconds = 0;
+    std::time_t mtime = 0;
+};
+
+// Read channels/rate/bits and the data-chunk size from a RIFF/WAVE header.
+// Returns 0 for anything that is not a parseable PCM wav.
+inline int wav_seconds(const std::string& path) {
+    std::FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f) return 0;
+    unsigned char h[4096];
+    const std::size_t n = std::fread(h, 1, sizeof(h), f);
+    std::fclose(f);
+    if (n < 44 || std::memcmp(h, "RIFF", 4) != 0 || std::memcmp(h + 8, "WAVE", 4) != 0)
+        return 0;
+    int channels = 2, rate = 44100, bits = 16;
+    unsigned long long data = 0;
+    for (std::size_t i = 12; i + 8 <= n;) {
+        const unsigned long long chunk =
+            static_cast<unsigned long long>(h[i + 4]) |
+            (static_cast<unsigned long long>(h[i + 5]) << 8) |
+            (static_cast<unsigned long long>(h[i + 6]) << 16) |
+            (static_cast<unsigned long long>(h[i + 7]) << 24);
+        if (std::memcmp(h + i, "fmt ", 4) == 0 && i + 24 <= n) {
+            channels = h[i + 10] | (h[i + 11] << 8);
+            rate = h[i + 12] | (h[i + 13] << 8) | (h[i + 14] << 16) | (h[i + 15] << 24);
+            bits = h[i + 22] | (h[i + 23] << 8);
+        } else if (std::memcmp(h + i, "data", 4) == 0) {
+            data = chunk;
+            break;
+        }
+        i += 8 + static_cast<std::size_t>(chunk) + (chunk & 1);
+    }
+    if (channels <= 0 || rate <= 0 || bits <= 0 || data == 0) return 0;
+    const unsigned long long bytes_per_sec =
+        static_cast<unsigned long long>(rate) * channels * (bits / 8);
+    return bytes_per_sec ? static_cast<int>(data / bytes_per_sec) : 0;
+}
+
+inline std::vector<Take> list_takes(const std::string& dir) {
+    std::vector<Take> out;
+    DIR* d = ::opendir(dir.c_str());
+    if (!d) return out;
+    while (dirent* e = ::readdir(d)) {
+        std::string n = e->d_name;
+        if (n.size() < 5) continue;
+        std::string low = n;
+        for (char& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (low.substr(low.size() - 4) != ".wav") continue;
+        Take t;
+        t.name = n;
+        t.path = dir + "/" + n;
+        struct stat st{};
+        if (::stat(t.path.c_str(), &st) == 0) {
+            t.size = static_cast<long long>(st.st_size);
+            t.mtime = st.st_mtime;
+        }
+        t.seconds = wav_seconds(t.path);
+        out.push_back(std::move(t));
+    }
+    ::closedir(d);
+    std::sort(out.begin(), out.end(), [](const Take& a, const Take& b) {
+        return a.mtime > b.mtime;
+    });
+    return out;
+}
+
+inline double free_mb(const std::string& dir) {
+    struct statvfs vfs{};
+    if (::statvfs(dir.c_str(), &vfs) != 0) return -1.0;
+    return static_cast<double>(vfs.f_bavail) * static_cast<double>(vfs.f_frsize) /
+           (1024.0 * 1024.0);
+}
+
+inline std::string take_size(long long bytes) {
+    char buf[32];
+    if (bytes >= 1024LL * 1024LL)
+        std::snprintf(buf, sizeof(buf), "%.1fM", static_cast<double>(bytes) / (1024.0 * 1024.0));
+    else
+        std::snprintf(buf, sizeof(buf), "%lldK", bytes / 1024);
+    return buf;
+}
+
+inline std::string take_time(int seconds) {
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%02d:%02d", seconds / 60, seconds % 60);
+    return buf;
+}
+
+inline void draw_save_menu(Canvas& c, int sel, const std::string& sd_info) {
+    const int W = c.w, H = c.h;
+    c.clear(0);
+    c.rect(0, 0, W, 30, 1);
+    c.text(8, 8, "ATOM ACID", 3, 2);
+    c.text(520, 11, "RECORDER", 4, 2);
+    c.rect(0, 30, W, 2, 5);
+
+    c.text(100, 80, "SAVE RECORDING TO:", 4, 3);
+
+    const char* opts[2] = {"DISK (INTERNAL)", "SD CARD"};
+    for (int i = 0; i < 2; ++i) {
+        const bool on = (i == sel);
+        const int y = 170 + i * 70;
+        c.rect(100, y - 10, 520, 52, on ? 3 : 1);
+        draw_ring_seg(c, 130, y + 16, 10, 16, 0, 360, on ? 4 : 5);
+        if (on) draw_disc(c, 130, y + 16, 7, 0);
+        c.text(170, y + 4, opts[i], on ? 0 : 4, 3);
+    }
+    const std::string info = sd_info.empty() ? "SD: NOT FOUND (WILL FALL BACK TO DISK)" : ("SD: " + sd_info);
+    c.text(100, 330, info.c_str(), sd_info.empty() ? 2 : 6, 1);
+    c.text(100, 350, "FILES: WAV 44.1KHZ 16BIT STEREO", 2, 1);
+
+    c.rect(0, H - 16, W, 2, 5);
+    c.text(8, H - 14, "UP/DOWN SELECT   ENTER CONFIRM   ESC BACK", 3, 1);
+}
+
+inline void draw_recorder(Canvas& c, const std::string& path, const std::string& status,
+                          int seconds, bool recording, const std::string& msg,
+                          int take_count = -1, double free_space_mb = -1.0) {
+    const int W = c.w, H = c.h;
+    c.clear(0);
+    c.rect(0, 0, W, 30, 1);
+    c.text(8, 8, "ATOM ACID", 3, 2);
+    c.text(520, 11, "RECORDER", 4, 2);
+    c.rect(0, 30, W, 2, 5);
+
+    // title
+    c.text(90, 70, "WAVE RECORDER", 4, 3);
+
+    // status panel
+    c.rect(70, 130, 660, 170, 1);
+    c.rect(70, 130, 660, 2, 5);
+    c.rect(70, 298, 660, 2, 5);
+
+    c.text(100, 155, "STATUS:", 2, 2);
+    c.text(260, 155, status.c_str(), recording ? 4 : 3, 2);
+
+    char tbuf[32];
+    const int mm = seconds / 60;
+    const int ss = seconds % 60;
+    std::snprintf(tbuf, sizeof(tbuf), "%02d:%02d", mm, ss);
+    c.text(100, 200, "TIME:", 2, 2);
+    c.text(260, 200, tbuf, recording ? 4 : 3, 3);
+
+    // recording indicator
+    if (recording) {
+        draw_disc(c, 560, 210, 18, 3);
+        draw_disc(c, 560, 210, 10, 4);
+        c.text(590, 204, "REC", 4, 2);
+    } else {
+        draw_ring_seg(c, 560, 210, 10, 18, 0, 360, 5);
+        c.text(590, 204, "STOP", 2, 2);
+    }
+
+    c.text(100, 255, "FILE:", 2, 1);
+    // trim path for display
+    std::string show = path;
+    if (show.size() > 58) show = "..." + show.substr(show.size() - 55);
+    c.text(150, 255, show.c_str(), 6, 1);
+
+    if (take_count >= 0 || free_space_mb >= 0.0) {
+        char info[96];
+        std::snprintf(info, sizeof(info), "TAKES: %d   FREE: %.0f MB",
+                      take_count, free_space_mb);
+        c.text(100, 312, info, 3, 1);
+    }
+    if (!msg.empty()) c.text(100, 330, msg.c_str(), 6, 1);
+
+    c.rect(0, H - 16, W, 2, 5);
+    c.text(8, H - 14,
+           "ENTER REC/STOP   R NEW   L/7 LIBRARY   ESC/0 BACK", 3, 1);
+}
+
+// Take browser: list, audition and delete recordings without leaving the box.
+// Keys (numpad + keyboard): UP/DOWN or 8/2 or +/- select, ENTER play/stop,
+// D / X / 0 delete (press twice), ESC / . back to recording.
+inline void draw_library(Canvas& c, const std::string& dir,
+                         const std::vector<Take>& takes, int sel,
+                         bool playing, const std::string& playing_name,
+                         bool confirm_del, const std::string& msg) {
+    const int W = c.w, H = c.h;
+    c.clear(0);
+    c.rect(0, 0, W, 30, 1);
+    c.text(8, 8, "ATOM ACID", 3, 2);
+    c.text(520, 11, "LIBRARY", 4, 2);
+    c.rect(0, 30, W, 2, 5);
+
+    c.text(60, 52, "RECORDED TAKES", 4, 2);
+    char info[128];
+    std::snprintf(info, sizeof(info), "%zu TAKES   FREE %.0f MB",
+                  takes.size(), free_mb(dir));
+    c.text(470, 56, info, 3, 1);
+
+    c.rect(55, 88, 690, 342, 1);
+    c.rect(55, 88, 690, 2, 5);
+    c.rect(55, 428, 690, 2, 5);
+
+    if (takes.empty()) {
+        c.text(190, 230, "NO RECORDINGS YET", 3, 2);
+        c.text(190, 270, "PRESS ESC, THEN ENTER TO RECORD", 2, 1);
+    } else {
+        const int max_rows = 10;
+        const int first = std::max(0, std::min(sel - max_rows + 1,
+                                              static_cast<int>(takes.size()) - max_rows));
+        const int first_row = std::max(0, first);
+        for (int row = 0; row < max_rows; ++row) {
+            const int i = first_row + row;
+            if (i >= static_cast<int>(takes.size())) break;
+            const Take& t = takes[static_cast<std::size_t>(i)];
+            const int y = 100 + row * 30;
+            const bool on = (i == sel);
+            if (on) c.rect(65, y - 5, 670, 27, 3);
+            char num[16];
+            std::snprintf(num, sizeof(num), "%02d", i + 1);
+            c.text(74, y, num, on ? 0 : 2, 1);
+            std::string name = t.name;
+            if (name.size() > 38) name = name.substr(0, 35) + "...";
+            c.text(116, y, name.c_str(), on ? 0 : 6, 1);
+            const std::string sz = take_size(t.size);
+            const std::string tm = take_time(t.seconds);
+            c.text(575, y, sz.c_str(), on ? 0 : 3, 1);
+            c.text(655, y, tm.c_str(), on ? 0 : 3, 1);
+            if (playing && t.path == playing_name) {
+                c.text(520, y, "PLAY", on ? 0 : 4, 1);
+            }
+        }
+        // scrollbar hint
+        if (takes.size() > static_cast<std::size_t>(max_rows)) {
+            const int bar_h = std::max(18, 320 * max_rows / static_cast<int>(takes.size()));
+            const int bar_y = 92 + (320 - bar_h) * sel /
+                                      std::max(1, static_cast<int>(takes.size()) - 1);
+            c.rect(738, 92, 4, 320, 5);
+            c.rect(738, bar_y, 4, bar_h, 3);
+        }
+    }
+
+    if (confirm_del && sel >= 0 && sel < static_cast<int>(takes.size())) {
+        c.rect(120, 380, 560, 34, 5);
+        const std::string q = "DELETE " + takes[static_cast<std::size_t>(sel)].name +
+                              "?  PRESS DELETE AGAIN";
+        c.text(134, 392, q.c_str(), 4, 1);
+    } else if (!msg.empty()) {
+        c.text(65, 400, msg.c_str(), 6, 1);
+    }
+
+    c.rect(0, H - 16, W, 2, 5);
+    c.text(8, H - 14,
+           "UP/DOWN SELECT   ENTER PLAY/STOP   D/0 DELETE   ESC/. BACK",
+           3, 1);
+}
+
+inline void draw_menu_screen_fb(ModeChoice& out_mode, SaveChoice& out_save,
+                                std::string& out_path, bool& chose_acid,
+                                std::atomic<bool>* quit = nullptr) {
+    chose_acid = true;
+    out_mode = ModeChoice::Acid;
+    out_save = SaveChoice::Disk;
+    FbCanvas fb;
+    if (!fb.open()) {
+        chose_acid = true; // no fb: default to acid
+        return;
+    }
+    KeyReader kr;
+    kr.open();
+
+    for (;;) {
+        // --- mode select ---
+        int sel = 1; // 0=RECORDER, 1=ACID BOX (default), 2=IMPORT MIDI
+        auto start = std::chrono::steady_clock::now();
+        bool confirmed = false;
+        while (!confirmed) {
+            if (quit && quit->load()) { chose_acid = true; return; }
+            int left = 8 - static_cast<int>(std::chrono::duration_cast<std::chrono::seconds>(
+                std::chrono::steady_clock::now() - start).count());
+            if (left < 0) left = 0;
+            draw_mode_menu(fb, sel);
+            char buf[64]; std::snprintf(buf, sizeof(buf), "AUTO ACID BOX IN %2ds", left);
+            fb.text(520, 460, buf, 2, 1);
+            fb.flush();
+            KeyEvent ev;
+            if (kr.poll(ev, 100) && ev.value == 1) { // presses only, no autorepeat
+                if (ev.code == KEY_UP || ev.code == KEY_KP8 || ev.code == KEY_LEFT || ev.code == KEY_K)
+                    sel = (sel + 2) % 3;
+                else if (ev.code == KEY_DOWN || ev.code == KEY_KP2 || ev.code == KEY_RIGHT || ev.code == KEY_J)
+                    sel = (sel + 1) % 3;
+                else if (ev.code == KEY_ENTER || ev.code == KEY_KPENTER || ev.code == KEY_SPACE)
+                    confirmed = true;
+                else if (ev.code == KEY_A) { sel = 1; confirmed = true; }
+                else if (ev.code == KEY_R) { sel = 0; confirmed = true; }
+                else if (ev.code == KEY_I) { sel = 2; confirmed = true; }
+                start = std::chrono::steady_clock::now();
+            }
+            auto now = std::chrono::steady_clock::now();
+            if (std::chrono::duration_cast<std::chrono::seconds>(now - start).count() >= 8) {
+                sel = 1; confirmed = true; // auto-boot ACID
+            }
+        }
+
+        if (sel == 1) { chose_acid = true; return; }
+        if (sel == 2) {
+            out_mode = ModeChoice::Import;
+            chose_acid = false;
+            return;
+        }
+
+        // --- recorder save location ---
+        std::string sd = find_sd_mount();
+        int save_sel = sd.empty() ? 0 : 1;
+        draw_save_menu(fb, save_sel, sd);
+        fb.flush();
+        bool save_ok = false;
+        bool back = false;
+        while (!save_ok && !back) {
+            if (quit && quit->load()) { chose_acid = true; return; }
+            KeyEvent ev;
+            if (kr.poll(ev, 100) && ev.value == 1) {
+                if (ev.code == KEY_UP || ev.code == KEY_KP8 || ev.code == KEY_LEFT) save_sel = (save_sel + 1) % 2;
+                else if (ev.code == KEY_DOWN || ev.code == KEY_KP2 || ev.code == KEY_RIGHT) save_sel = (save_sel + 1) % 2;
+                else if (ev.code == KEY_ESC || ev.code == KEY_BACKSPACE || ev.code == KEY_Q ||
+                         ev.code == KEY_KP0 || ev.code == KEY_KPDOT) { back = true; }
+                else if (ev.code == KEY_ENTER || ev.code == KEY_KPENTER || ev.code == KEY_SPACE) { save_ok = true; }
+                sd = find_sd_mount();
+                draw_save_menu(fb, save_sel, sd);
+                fb.flush();
+            }
+        }
+        if (back) continue;
+
+        std::string base;
+        sd = find_sd_mount();
+        if (save_sel == 1 && !sd.empty()) base = sd + "/recordings";
+        else base = home_dir() + "/recordings";
+        ensure_dir(base);
+        out_path = base;
+        out_save = (save_sel == 1 && !sd.empty()) ? SaveChoice::Sd : SaveChoice::Disk;
+        out_mode = ModeChoice::Recorder;
+        chose_acid = false;
+        return;
+    }
+}
+
+inline int run_recorder(const std::string& base_dir, std::atomic<bool>* quit = nullptr) {
+    FbCanvas fb;
+    if (!fb.open()) {
+        std::fprintf(stderr, "atom-acid: recorder cannot open /dev/fb0\n");
+        return 1;
+    }
+    KeyReader kr;
+    kr.open();
+
+    std::string dir = base_dir;
+    ensure_dir(dir);
+
+    bool recording = false;
+    pid_t rec_pid = -1;
+    std::string current_file;
+    std::string msg;
+    auto rec_start = std::chrono::steady_clock::now();
+
+    // ---- take browser state ----
+    bool library = false;
+    int lib_sel = 0;
+    bool confirm_del = false;
+    std::string lib_msg;
+    std::vector<Take> takes;
+    pid_t play_pid = -1;
+    std::string play_path;
+
+    auto refresh_takes = [&]() { takes = list_takes(dir); };
+    auto stop_play = [&]() {
+        if (play_pid > 0) {
+            ::kill(play_pid, SIGTERM);
+            int status = 0;
+            ::waitpid(play_pid, &status, 0);
+            play_pid = -1;
+        }
+        play_path.clear();
+    };
+    auto start_play = [&](const Take& t) {
+        stop_play();
+        play_pid = ::fork();
+        if (play_pid == 0) {
+            ::setsid();
+            ::execlp("aplay", "aplay", "-q", "-D", "default",
+                     t.path.c_str(), (char*)nullptr);
+            _exit(127);
+        }
+        if (play_pid < 0) {
+            play_pid = -1;
+            lib_msg = "COULD NOT START APLAY";
+        } else {
+            play_path = t.path;
+            lib_msg.clear();
+        }
+    };
+
+    auto stop_rec = [&]() {
+        if (rec_pid > 0) {
+            ::kill(rec_pid, SIGINT);
+            int status = 0;
+            ::waitpid(rec_pid, &status, 0);
+            rec_pid = -1;
+        }
+        recording = false;
+    };
+    auto start_rec = [&]() {
+        ensure_dir(dir);
+        stop_play();
+        current_file = dir + "/rec-" + timestamp() + ".wav";
+        // record line-in/mic via ALSA default capture
+        rec_pid = ::fork();
+        if (rec_pid == 0) {
+            // child
+            ::setsid();
+            ::execlp("arecord", "arecord", "-D", "default",
+                     "-f", "S16_LE", "-r", "44100", "-c", "1",
+                     "-t", "wav", current_file.c_str(), (char*)nullptr);
+            _exit(127);
+        }
+        if (rec_pid < 0) {
+            msg = "ERROR: COULD NOT START ARECORD";
+            recording = false;
+            rec_pid = -1;
+        } else {
+            recording = true;
+            rec_start = std::chrono::steady_clock::now();
+            msg = "RECORDING TO WAV";
+        }
+    };
+
+    // prepare capture mixer (best effort)
+    ::system("amixer -c 0 sset 'Capture' 100% cap >/dev/null 2>&1");
+    ::system("amixer -c 0 sset 'Mic' 100% cap >/dev/null 2>&1");
+    ::system("amixer -c 0 sset 'Mic Boost' 2 >/dev/null 2>&1");
+    ::system("amixer -c 0 sset 'Line' 100% cap >/dev/null 2>&1");
+    ::system("amixer -c 0 sset 'Input Source' 'Line' >/dev/null 2>&1");
+    // and make sure playback is audible when auditioning takes
+    ::system("amixer -c 0 sset 'Master' 100% unmute >/dev/null 2>&1");
+    ::system("amixer -c 0 sset 'PCM' 100% unmute >/dev/null 2>&1");
+    ::system("amixer -c 0 sset 'Headphone' 100% unmute >/dev/null 2>&1");
+    ::system("amixer -c 0 sset 'Speaker' 100% unmute >/dev/null 2>&1");
+
+    refresh_takes();
+    current_file = dir + "/rec-" + timestamp() + ".wav";
+    draw_recorder(fb, current_file, "READY", 0, false, "PRESS ENTER TO RECORD",
+                  static_cast<int>(takes.size()), free_mb(dir));
+    fb.flush();
+
+    auto last_draw = std::chrono::steady_clock::now();
+    bool running = true;
+    while (running) {
+        if (quit && quit->load()) {
+            stop_play();
+            if (recording) stop_rec();
+            running = false;
+            break;
+        }
+
+        // ---- take browser ----
+        if (library) {
+            // reap a finished aplay child
+            if (play_pid > 0) {
+                int status = 0;
+                if (::waitpid(play_pid, &status, WNOHANG) == play_pid) {
+                    play_pid = -1;
+                    play_path.clear();
+                    if (WIFEXITED(status) && WEXITSTATUS(status) != 0)
+                        lib_msg = "PLAYBACK FAILED (APLAY)";
+                }
+            }
+
+            KeyEvent ev;
+            bool redraw = false;
+            if (kr.poll(ev, 100) && ev.value != 2) {
+                redraw = true;
+                const bool up = ev.code == KEY_UP || ev.code == KEY_KP8 ||
+                                ev.code == KEY_KP9 || ev.code == KEY_KPPLUS ||
+                                ev.code == KEY_PAGEUP;
+                const bool down = ev.code == KEY_DOWN || ev.code == KEY_KP2 ||
+                                  ev.code == KEY_KP3 || ev.code == KEY_KPMINUS ||
+                                  ev.code == KEY_PAGEDOWN;
+                const bool del = ev.code == KEY_D || ev.code == KEY_X ||
+                                 ev.code == KEY_DELETE || ev.code == KEY_KP0;
+                const bool back = ev.code == KEY_ESC || ev.code == KEY_Q ||
+                                  ev.code == KEY_BACKSPACE || ev.code == KEY_KPDOT;
+                const bool play = ev.code == KEY_ENTER || ev.code == KEY_KPENTER ||
+                                  ev.code == KEY_SPACE;
+                const bool new_take = ev.code == KEY_R || ev.code == KEY_KPASTERISK;
+
+                if (confirm_del) {
+                    if (del && !takes.empty()) {
+                        const Take t = takes[static_cast<std::size_t>(lib_sel)];
+                        if (play_pid > 0 && play_path == t.path) stop_play();
+                        if (::unlink(t.path.c_str()) == 0)
+                            lib_msg = "DELETED " + t.name;
+                        else
+                            lib_msg = "DELETE FAILED (PERMISSION?)";
+                        confirm_del = false;
+                        refresh_takes();
+                        if (lib_sel >= static_cast<int>(takes.size()))
+                            lib_sel = std::max(0, static_cast<int>(takes.size()) - 1);
+                    } else {
+                        confirm_del = false; // any other key cancels
+                    }
+                } else if (up) {
+                    if (!takes.empty()) {
+                        lib_sel = (lib_sel + static_cast<int>(takes.size()) - 1) %
+                                  static_cast<int>(takes.size());
+                    }
+                } else if (down) {
+                    if (!takes.empty())
+                        lib_sel = (lib_sel + 1) % static_cast<int>(takes.size());
+                } else if (del) {
+                    if (!takes.empty()) {
+                        confirm_del = true;
+                        lib_msg.clear();
+                    }
+                } else if (play) {
+                    if (takes.empty()) {
+                        // nothing to play: go back and record
+                        library = false;
+                        msg = "PRESS ENTER TO RECORD";
+                    } else if (play_pid > 0 &&
+                               play_path == takes[static_cast<std::size_t>(lib_sel)].path) {
+                        stop_play();
+                    } else {
+                        start_play(takes[static_cast<std::size_t>(lib_sel)]);
+                    }
+                } else if (new_take) {
+                    stop_play();
+                    library = false;
+                    msg = "PRESS ENTER TO RECORD";
+                } else if (back) {
+                    stop_play();
+                    library = false;
+                    msg.clear();
+                }
+            }
+
+            const auto now2 = std::chrono::steady_clock::now();
+            if (redraw ||
+                std::chrono::duration_cast<std::chrono::milliseconds>(now2 - last_draw).count() >= 500) {
+                last_draw = now2;
+                refresh_takes();
+                if (lib_sel >= static_cast<int>(takes.size()))
+                    lib_sel = std::max(0, static_cast<int>(takes.size()) - 1);
+                draw_library(fb, dir, takes, lib_sel, play_pid > 0, play_path,
+                             confirm_del, lib_msg);
+                fb.flush();
+            }
+            continue;
+        }
+
+        // ---- record screen ----
+        KeyEvent ev;
+        if (kr.poll(ev, 100) && ev.value != 2) {
+            if (ev.code == KEY_ENTER || ev.code == KEY_KPENTER || ev.code == KEY_SPACE) {
+                if (!recording) start_rec();
+                else { stop_rec(); msg = "SAVED"; refresh_takes(); }
+            } else if (ev.code == KEY_R || ev.code == KEY_KPASTERISK) {
+                if (recording) stop_rec();
+                start_rec();
+            } else if (ev.code == KEY_L || ev.code == KEY_KP7) {
+                if (recording) { stop_rec(); msg = "SAVED"; }
+                refresh_takes();
+                lib_sel = 0;
+                confirm_del = false;
+                lib_msg.clear();
+                library = true;
+            } else if (ev.code == KEY_ESC || ev.code == KEY_Q || ev.code == KEY_BACKSPACE ||
+                       ev.code == KEY_KP0 || ev.code == KEY_KPDOT) {
+                if (recording) stop_rec();
+                running = false;
+            }
+            int secs = 0;
+            if (recording) secs = static_cast<int>(std::chrono::duration_cast<std::chrono::seconds>(
+                std::chrono::steady_clock::now() - rec_start).count());
+            draw_recorder(fb, current_file, recording ? "RECORDING" : "READY", secs,
+                          recording, msg, static_cast<int>(takes.size()), free_mb(dir));
+            fb.flush();
+            last_draw = std::chrono::steady_clock::now();
+        } else {
+            // periodic redraw for the timer, but at most twice a second
+            const auto now2 = std::chrono::steady_clock::now();
+            if (std::chrono::duration_cast<std::chrono::milliseconds>(now2 - last_draw).count() >= 500) {
+                last_draw = now2;
+                int secs = 0;
+                if (recording) secs = static_cast<int>(std::chrono::duration_cast<std::chrono::seconds>(
+                    std::chrono::steady_clock::now() - rec_start).count());
+                draw_recorder(fb, current_file, recording ? "RECORDING" : "READY", secs,
+                              recording, msg, static_cast<int>(takes.size()), free_mb(dir));
+                fb.flush();
+            }
+        }
+        // if recorder died unexpectedly
+        if (recording && rec_pid > 0) {
+            int status = 0;
+            pid_t r = ::waitpid(rec_pid, &status, WNOHANG);
+            if (r == rec_pid) {
+                rec_pid = -1;
+                recording = false;
+                msg = "RECORDING STOPPED (ARECORD EXITED)";
+                refresh_takes();
+            }
+        }
+    }
+    stop_play();
+    if (recording) stop_rec();
+    return 0;
+}
+} // namespace acid
