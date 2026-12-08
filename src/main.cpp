@@ -292,11 +292,14 @@ constexpr long long kClockTimeoutMs = 700;
 
     // Generative engine (works from any page; keypad * / / use these).
     if (rt.gen_roll.exchange(false)) {
-        GenParams p;
-        p.seed = rt.gen_seed.fetch_add(1);
-        p.mode = 0;
+        // The `*` roll key refills the ENTIRE current pattern at its own
+        // length (not the old 16-step fragment) with a fresh hypnotik-style
+        // melodic line. If the pattern is long, it stays long.
         std::lock_guard<std::mutex> lock(rt.mu);
-        generate_pattern(rt.seq, rt.seq.pattern, p);
+        const int len = rt.seq.length();
+        generate_hypnotik_pattern(rt.seq, rt.seq.pattern, len,
+                                  rt.gen_seed.fetch_add(1), 1,
+                                  0);
         rt.seq.reload_current();
     }
     if (rt.gen_song.exchange(false)) {
