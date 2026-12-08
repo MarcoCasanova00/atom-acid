@@ -68,6 +68,26 @@ inline void keypad_key(KeypadTarget& t, std::uint16_t code, int value) {
 
     const int page = t.page ? t.page->load() & 3 : 0;
 
+    // The LK22's top-row Copy/Cut/Paste keys emit standard Ctrl+C / Ctrl+X /
+    // Ctrl+V combos (not the special COPY/CUT/PASTE scancodes). Track the Ctrl
+    // modifier so we can catch those and map them to bank navigation.
+    static bool ctrl_held = false;
+    if (code == KEY_LEFTCTRL || code == KEY_RIGHTCTRL) {
+        ctrl_held = (value >= 1);
+        return;
+    }
+    if (value == 1 && ctrl_held) {
+        if (code == KEY_C && t.bank_delta) {      // Ctrl+C = Copy (bank prev)
+            t.bank_delta->fetch_add(-1); return;
+        }
+        if (code == KEY_V && t.bank_delta) {      // Ctrl+V = Paste (bank next)
+            t.bank_delta->fetch_add(1); return;
+        }
+        if (code == KEY_X && t.half_toggle) {     // Ctrl+X = Cut (slots 9-16)
+            t.half_toggle->store(true); return;
+        }
+    }
+
     switch (code) {
     // --- USB numpad ---
     case KEY_KP1: case KEY_KP2: case KEY_KP3:
