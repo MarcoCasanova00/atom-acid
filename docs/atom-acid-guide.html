@@ -75,11 +75,19 @@ echo and reverb. Everything is controlled from a USB keypad.</p>
   <tr><td><kbd>KP9</kbd> / <kbd>.</kbd></td><td>Cursor: knob (PARAM) or step (STEP)</td></tr>
   <tr><td><kbd>0</kbd></td><td>Tap tempo (or REST on STEP)</td></tr>
   <tr><td><kbd>+</kbd> / <kbd>−</kbd></td><td>Turn selected control</td></tr>
-  <tr><td><kbd>*</kbd></td><td>PARAM: roll pattern · STEP: slide · CLOCK: PPQN</td></tr>
+  <tr><td><kbd>*</kbd></td><td>PARAM: <b>hold</b> to roll a fresh pattern (tap = safe) · STEP: slide · CLOCK: PPQN</td></tr>
   <tr><td><kbd>/</kbd></td><td>PARAM: song arc · STEP: accent · CLOCK: clock source</td></tr>
   <tr><td><kbd>Enter</kbd></td><td>Start / stop</td></tr>
   <tr><td><kbd>NumLock</kbd></td><td>Cycle pages (PARAM→STEP→CLOCK→SYS)</td></tr>
 </table>
+
+<h3>Update & recorder</h3>
+<p>The boot menu has an <b>UPDATE</b> entry: the app checks once at startup
+(<code>ping 8.8.8.8</code> then git hash compare on the current branch). No
+network → the entry is greyed out. Selecting AVAILABLE pulls and asks you to
+reboot. The <b>RECORDER</b> entry records WAV takes from the capture device to
+<code>~/recordings/</code> or SD (unique names, low-disk stop, empty-take
+discard).</p>
 
 <h3>Top row</h3>
 <table>
@@ -97,10 +105,10 @@ echo and reverb. Everything is controlled from a USB keypad.</p>
 <h2>3. Pages</h2>
 <table>
   <tr><th>Page</th><th>Edits</th></tr>
-  <tr><td><b>PARAM</b></td><td>CUT, RES, DEC, DRV, ACC, OCT (octave)</td></tr>
+  <tr><td><b>PARAM</b></td><td>CUT, RES, DEC, DRV, ACC, OCT (octave), TRN (semitone transpose −12…+12)</td></tr>
   <tr><td><b>STEP</b></td><td>Current pattern: note, slide, accent, rest</td></tr>
   <tr><td><b>CLOCK</b></td><td>Source (AUTO/INT/EXT), PPQN, BPM</td></tr>
-  <tr><td><b>SYS</b></td><td>Read-only info</td></tr>
+  <tr><td><b>SYS</b></td><td>Read-only info + update status + mod-envelope/analog readout</td></tr>
 </table>
 
 <h2>4. The sound</h2>
@@ -111,6 +119,8 @@ echo and reverb. Everything is controlled from a USB keypad.</p>
   <li><b>Drive:</b> transistor overdrive + tone low-pass.</li>
   <li><b>Echo + reverb:</b> tape echo and a dark room; reverb depth via hold-<kbd>0</kbd>.</li>
   <li><b>Legato:</b> ON by default — notes are held and glide. CC 81 &lt; 64 = per-step plucks.</li>
+  <li><b>Rhythmic mod envelope:</b> clock-synced filter pumping (CC 86 amount, CC 87 rate; off by default).</li>
+  <li><b>Analog response:</b> CC 88 scales envelope stage time 0.5–2.0×.</li>
 </ul>
 <div class="note">For a brighter, squelchy TB bite, raise <b>CUT</b> and <b>RES</b> on PARAM.</div>
 
@@ -141,6 +151,11 @@ are all captured. Remaining empty slots become generative patterns.</p>
   <tr><td>80</td><td>Clock source (0 AUTO, 1 INT, 2 EXT)</td></tr>
   <tr><td>81</td><td>Legato on/off</td></tr>
   <tr><td>82</td><td>Bank A–K</td></tr>
+  <tr><td>84</td><td>Live MIDI note input on/off</td></tr>
+  <tr><td>85</td><td>Transpose semitones (−12…+12)</td></tr>
+  <tr><td>86</td><td>Mod-envelope amount (0–3 octaves)</td></tr>
+  <tr><td>87</td><td>Mod-envelope rate (0 off … 7 = 1/2)</td></tr>
+  <tr><td>88</td><td>Analog response (0.5–2.0×)</td></tr>
   <tr><td>Program Change</td><td>Absolute pattern 0–175</td></tr>
 </table>
 
@@ -151,7 +166,8 @@ are all captured. Remaining empty slots become generative patterns.</p>
   <tr><td>No sound</td><td><kbd>Enter</kbd> to start; check pattern; check audio</td></tr>
   <tr><td>Drones on EXT clock</td><td>CLOCK page → INT</td></tr>
   <tr><td>Too dull</td><td>Raise CUT / RES</td></tr>
-  <tr><td>Wrong tempo</td><td>File's tempo is used; adjust BPM on CLOCK</td></tr>
+  <tr><td>Wrong tempo</td><td>File's tempo is used; adjust BPM on CLOCK (or <code>ATOM_ACID_IMPORT_BPM=0</code>)</td></tr>
+  <tr><td>UPDATE greyed out</td><td>Offline — check network; it checks once at boot</td></tr>
 </table>
 
 <div class="footer" style="margin-top:46px;color:#7e6d49;font-size:12px;text-align:center">

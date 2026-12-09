@@ -51,7 +51,7 @@ The LK22's numpad controls everything. NumLock must be ON.
 | `KP9` / `.` | Cursor: next/previous knob (PARAM) or step (STEP) |
 | `0` | Tap tempo (unless on STEP page → toggle REST) |
 | `+` / `−` | Turn the selected knob / change value |
-| `*` | PARAM: roll a fresh generated pattern · STEP: toggle SLIDE · CLOCK: cycle PPQN |
+| `*` | PARAM: **hold** to roll a fresh generated pattern (a quick tap does nothing — safety) · STEP: toggle SLIDE · CLOCK: cycle PPQN |
 | `/` | PARAM: generate the 5-part song arc · STEP: toggle ACCENT · CLOCK: cycle clock source |
 | `Enter` | Start / stop transport |
 | `NumLock` | Cycle pages: PARAM → STEP → CLOCK → SYS |
@@ -88,10 +88,10 @@ Every pattern is a full song or riff. The top bar shows where you are —
 
 | Page | Edits |
 |---|---|
-| **PARAM** | Voice knobs: CUT, RES, DEC, DRV, ACC, **OCT** (octave transpose) |
+| **PARAM** | Voice knobs: CUT, RES, DEC, DRV, ACC, **OCT**, **TRN** |
 | **STEP** | The current pattern: note, slide, accent, rest (wraps at pattern length) |
 | **CLOCK** | Clock source (AUTO/INT/EXT), PPQN, internal BPM |
-| **SYS** | Read-only info |
+| **SYS** | Read-only info + update status + mod-envelope/analog readout |
 
 **PARAM knobs**
 
@@ -103,6 +103,7 @@ Every pattern is a full song or riff. The top bar shows where you are —
 | DRV | 0.5–3.0 | Transistor drive |
 | ACC | 0–100% | Accent amount |
 | OCT | −2…+2 | Global octave transpose |
+| TRN | −12…+12 | Global semitone transpose (stay in key with the rest of the rig) |
 
 ---
 
@@ -149,6 +150,25 @@ After import, the remaining empty slots are auto-filled with genre patterns.
 
 ---
 
+## Recorder mode (boot menu)
+
+The boot menu also offers **RECORDER** (own the box as a WAV recorder).
+
+- Records from the ALSA default capture device (`arecord`, 44.1 kHz mono) to
+  `~/recordings/` or an SD card if one is mounted.
+- Reliability hardening:
+  - `arecord`/`aplay` are checked before use (clear message if missing).
+  - Takes get **unique names** — a second take in the same second is
+    `rec-…-1.wav`, never overwritten.
+  - Recording stops automatically if the disk drops below ~20 MB free.
+  - After 3 s with no input signal, a warning appears on screen.
+  - Empty/broken takes (e.g. arecord failed) are discarded on stop.
+  - Playback of takes uses `aplay`; the library screen lets you listen,
+    delete, and return to record.
+- Requires `alsa-utils` (already in the install instructions).
+
+---
+
 ## The generative bank
 
 When a MIDI folder is imported (or even if there isn't one), the empty slots
@@ -165,8 +185,26 @@ become generative patterns:
 Wail patterns are 128 steps with few notes, each held and gliding into the
 next. These are the "mental wailing long notes".
 
-`*` on PARAM rolls a fresh generated pattern into the current slot; `/`
-generates the 5-part arc.
+Holding `*` on PARAM rolls a fresh generated pattern into the current slot
+(a quick tap is deliberately ignored so a good pattern can't be overwritten
+by accident); `/` generates the 5-part arc.
+
+---
+
+## Rhythmic modulation & analog response (Carnac-style)
+
+Two additive DSP layers, both off by default (CC 86 = 0, CC 88 = 1.0):
+
+- **Clocked mod envelope** (CC 86 amount, CC 87 rate): a short envelope
+  retriggered by the sequencer's own clock (1/2, 1/4, 1/8, 1/16, 1/32,
+  1/8T, 1/16T) modulates the filter cutoff in **log space** (0–3 octaves).
+  Gives rhythmic filter pumping without a second oscillator or clock.
+- **Analog response** (CC 88): scales the active envelope stage time
+  (0.5–2.0×) without resetting the current level — a subtler "analog feel"
+  for attack/decay/release.
+- Exponential attack option is internal (smoother, with a controlled peak
+  clamp); all envelope coefficients are precomputed, and the audio callback
+  stays free of exp/pow/allocation — safe on the Atom.
 
 ---
 
@@ -185,6 +223,10 @@ generates the 5-part arc.
 | 81 | Legato (≥64 on, <64 per-step) |
 | 82 | Bank A–K |
 | 84 | Live MIDI note input on/off |
+| 85 | Transpose semitones (−12…+12, centered at 64) |
+| 86 | Rhythmic mod-envelope amount (0–3 octaves of log-cutoff movement) |
+| 87 | Mod-envelope rate (0 off, 1 1/4, 2 1/8, 3 1/16, 4 1/32, 5 1/8T, 6 1/16T, 7 1/2) |
+| 88 | Analog response (0.5–2.0× envelope stage time) |
 | Program Change | Absolute pattern 0–175 (A01 = 0, K16 = 175) |
 
 ---
@@ -202,6 +244,23 @@ generates the 5-part arc.
 | `ATOM_KEYPAD` | Force keypad device |
 | `ATOM_ACID_BANK` | Pattern bank file path |
 | `ATOM_FM1_PORT` | MIDI clock port name |
+| `ATOM_ACID_IMPORT_BPM=0` | Don't let an imported file's tempo override the app BPM |
+| `ATOM_UPDATE_BRANCH` | Branch the update check compares (default: current local branch) |
+
+---
+
+## Update mode (boot menu)
+
+The boot menu includes an **UPDATE** entry.
+
+- At startup the app checks once: `ping 8.8.8.8` (1 packet), then compares the
+  local git commit with the same branch on the remote.
+- **Offline / no network → the UPDATE entry is greyed out** ("OFFLINE") and no
+  further checks are made — it stays lightweight.
+- When online it shows **UP TO DATE** or **AVAILABLE**. Selecting AVAILABLE
+  runs `git pull --ff-only` on the same branch (override with
+  `ATOM_UPDATE_BRANCH`), then prompts you to reboot to run the new code.
+- The whole check is one detached thread at boot, never on the audio path.
 
 ---
 
