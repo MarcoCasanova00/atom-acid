@@ -232,10 +232,11 @@ public:
             gate_ticks_ = -1;
             return;
         }
-        // Global octave transpose: shift every step by -2..+2 octaves.
+        // Global transpose: octave (+/-2) plus semitone (-12..+12) shift so
+        // the whole pattern can sit in key with the rest of the rig.
         const float midi = std::clamp(
             knobs.root_note + static_cast<float>(s.note) +
-            static_cast<float>(transpose_oct * 12),
+            static_cast<float>(transpose_oct * 12 + transpose_semi),
             0.0f, 127.0f);
         const float vel = static_cast<float>(s.velocity) / 127.0f;
         voice.note_on(midi, s.slide || legato, s.accent, vel);
@@ -283,6 +284,7 @@ public:
     int pattern = 0;
     // Global transpose in octaves (-2..+2). Applied to every triggered step.
     int transpose_oct = 0;
+    int transpose_semi = 0; // -12..+12, semitone key-matching
     // Tempo read from the imported MIDI file (BPM), 0 if unknown/unset.
     // Applied as the play tempo so a song doesn't run at the wrong speed.
     float import_tempo = 0.0f;

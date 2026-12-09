@@ -49,13 +49,20 @@ struct Env {
     // let_go(), giving real sustained/legato notes instead of a pure 303 pluck.
     bool hold = false;
     float sustain_level = 0.0f;
+    // Optional analog behaviour. 1.0 = unchanged. Analog response scales the
+    // active stage time without resetting the current level (coefficient
+    // scaling is done here so the audio path stays free of exp/pow).
+    float analog_response = 1.0f; // 0.5..2.0
+    bool exp_attack = false;      // one-pole attack with a touch of overshoot
 
     // Derived per-sample constants (refreshed only when a parameter changes).
     void refresh() {
         const float sr = std::max(sample_rate, 1.0f);
-        attack_inc_ = 1.0f / (std::max(attack_s, 1.0e-5f) * sr);
-        release_mul_ = std::exp(-1.0f / (std::max(release_s, 1.0e-5f) * sr));
-        step_ = 1.0f / (std::max(decay_s, 1.0e-5f) * sr);
+        const float a = std::clamp(analog_response, 0.25f, 4.0f);
+        attack_inc_ = a / (std::max(attack_s, 1.0e-5f) * sr);
+        release_mul_ = std::exp(-a / (std::max(release_s, 1.0e-5f) * sr));
+        step_ = a / (std::max(decay_s, 1.0e-5f) * sr);
+        attack_exp_c_ = 1.0f - std::exp(-4.0f * a / (std::max(attack_s, 1.0e-5f) * sr));
         const float k = curve * 8.0f;
         straight_ = k < 1.0e-6f;
         if (straight_) {
@@ -88,7 +95,11 @@ struct Env {
     float next() {
         switch (state) {
         case Attack:
-            value += attack_inc_;
+            if (exp_attack) {
+                value += (1.15f - value) * attack_exp_c_;
+            } else {
+                value += attack_inc_;
+            }
             if (value >= 1.0f) { value = 1.0f; state = Decay; phase_ = 0.0f; shaped_ = 1.0f; }
             break;
         case Decay:
@@ -125,6 +136,7 @@ private:
     float phase_ = 0.0f;
     float shaped_ = 1.0f;
     float attack_inc_ = 0.0f;
+    float attack_exp_c_ = 0.0f;
     float release_mul_ = 0.0f;
     float decay_mul_ = 0.0f;
     float decay_end_ = 0.0f;
@@ -217,6 +229,13 @@ struct Voice {
 
     Env filter_env;
     Env amp_env;
+    // Clocked rhythmic modulation envelope (optional). Triggered from the
+    // existing sequencer clock by Runtime; reused per voice, no extra clock.
+    Env mod_env;
+    float mod_amount = 0.0f;   // 0..1 -> 0..3 octaves of log-cutoff modulation
+    int mod_rate = 0;          // 0=off, 1=1/4, 2=1/8, 3=1/16, 4=1/32, 5=1/8T, 6=1/16T, 7=1/2
+    float mod_octaves_ = 0.0f; // cached
+    float analog_response = 1.0f; // 0.5..2.0, scales envelope stage times
     Ladder filter;
     // Carnac-style analog drift: slow pitch + filter wander (control-rate,
     // cheap) so held notes never sound static/flat.
@@ -242,6 +261,18 @@ struct Voice {
         filter_env.attack_s = 0.002f; // TB-like fast pluck
         filter_env.set_curve(0.7f);
         amp_env.set_curve(0.6f);
+        // Analog-inspired response, optional via CC 88 (default neutral).
+        filter_env.analog_response = analog_response;
+        amp_env.analog_response = analog_response;
+        mod_env.analog_response = analog_response;
+        mod_env.sample_rate = sample_rate;
+        mod_env.hold = false;
+        mod_env.exp_attack = true;
+        mod_env.attack_s = 0.001f;
+        mod_env.decay_s = 0.22f;
+        mod_env.release_s = 0.05f;
+        mod_env.set_curve(0.6f);
+        mod_octaves_ = std::clamp(mod_amount, 0.0f, 1.0f) * 3.0f;
         // Both envelopes sustain while the gate is open (a step, or a held
         // MIDI key). TB keeps a lower filter floor so the decay sweeps down but
         // the squelch never quite dies; amp stays full-bodied.
@@ -255,6 +286,12 @@ struct Voice {
         drive_norm_ = 1.0f / fast_tanh(std::max(0.01f, drive));
         // Tone low-pass coefficient (~2.6 kHz, sample-rate independent).
         tone_coeff_ = 1.0f - std::exp(-2.0f * kPi * 2600.0f / std::max(sample_rate, 1.0f));
+    }
+
+    // Rhythmic modulation: restart the mod envelope from the sequencer clock.
+    void mod_trigger() {
+        if (mod_rate > 0)
+            mod_env.trigger();
     }
 
     void note_on(float note, bool use_slide, bool use_accent,
@@ -356,10 +393,11 @@ struct Voice {
         // Filter envelope is advanced every sample, but the expensive
         // cutoff -> tan() mapping only every 8 samples (~0.17 ms). Inaudible.
         const float fe = filter_env.next();
+        const float me = mod_env.next();
         if ((ctl_++ & 7) == 0) {
             // TB-style: filter envelope sweeps the cutoff wide; accents push
             // cutoff AND resonance (classic 303 accent circuit) for the "wah".
-            float c = cutoff_base * std::exp2(5.0f * fe);
+            float c = cutoff_base * std::exp2(5.0f * fe + mod_octaves_ * me);
             float r = resonance;
             if (accent) {
                 c *= 1.0f + 0.9f * accent_amount;

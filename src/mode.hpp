@@ -55,7 +55,7 @@ private:
     int fd_ = -1;
 };
 
-enum class ModeChoice { Acid = 0, Recorder = 1, Import = 2 };
+enum class ModeChoice { Acid = 0, Recorder = 1, Import = 2, Update = 3 };
 enum class SaveChoice { Disk = 0, Sd = 1 };
 
 struct KeyEvent { int code = 0; int value = 0; };
@@ -121,7 +121,7 @@ private:
     KeyboardInput in_;
 };
 
-inline void draw_mode_menu(Canvas& c, int sel) {
+inline void draw_mode_menu(Canvas& c, int sel, int update_state = 0) {
     const int W = c.w, H = c.h;
     c.clear(0);
     c.rect(0, 0, W, 30, 1);
@@ -131,14 +131,21 @@ inline void draw_mode_menu(Canvas& c, int sel) {
 
     c.text(120, 66, "CHOOSE MODE:", 4, 3);
 
-    const char* opts[3] = {"RECORDER", "ACID BOX", "IMPORT MIDI"};
-    for (int i = 0; i < 3; ++i) {
+    const char* opts[4] = {"RECORDER", "ACID BOX", "IMPORT MIDI", "UPDATE"};
+    for (int i = 0; i < 4; ++i) {
         const bool on = (i == sel);
+        const bool disabled = (i == 3 && update_state != 3);
         const int y = 140 + i * 66;
         c.rect(120, y - 10, 420, 52, on ? 3 : 1);
         draw_ring_seg(c, 150, y + 16, 10, 16, 0, 360, on ? 4 : 5);
         if (on) draw_disc(c, 150, y + 16, 7, 0);
-        c.text(190, y + 4, opts[i], on ? 0 : 4, 3);
+        c.text(190, y + 4, opts[i], disabled ? 2 : (on ? 0 : 4), 3);
+        if (i == 3) {
+            const char* state = update_state == 0 ? "CHECKING..." :
+                                (update_state == 1 ? "OFFLINE" :
+                                (update_state == 2 ? "UP TO DATE" : "AVAILABLE"));
+            c.text(460, y + 10, state, disabled ? 2 : 3, 1);
+        }
     }
 
     c.rect(0, H - 16, W, 2, 5);
@@ -327,6 +334,36 @@ inline double free_mb(const std::string& dir) {
            (1024.0 * 1024.0);
 }
 
+inline long long file_size_bytes(const std::string& path) {
+    struct stat st{};
+    if (::stat(path.c_str(), &st) != 0) return -1;
+    return static_cast<long long>(st.st_size);
+}
+
+inline bool file_exists(const std::string& path) {
+    struct stat st{};
+    return ::stat(path.c_str(), &st) == 0;
+}
+
+inline bool have_tool(const char* name) {
+    const std::string p = std::string("/usr/bin/") + name;
+    if (::access(p.c_str(), X_OK) == 0) return true;
+    const std::string b = std::string("/bin/") + name;
+    return ::access(b.c_str(), X_OK) == 0;
+}
+
+inline std::string next_take_path(const std::string& dir) {
+    // Never overwrite a take, even if two recordings start in the same second.
+    int n = 1;
+    for (;;) {
+        const std::string base = dir + "/rec-" + timestamp();
+        std::string p = base + ".wav";
+        if (!file_exists(p)) return p;
+        p = base + "-" + std::to_string(n++) + ".wav";
+        if (!file_exists(p)) return p;
+    }
+}
+
 inline std::string take_size(long long bytes) {
     char buf[32];
     if (bytes >= 1024LL * 1024LL)
@@ -506,7 +543,8 @@ inline void draw_library(Canvas& c, const std::string& dir,
 
 inline void draw_menu_screen_fb(ModeChoice& out_mode, SaveChoice& out_save,
                                 std::string& out_path, bool& chose_acid,
-                                std::atomic<bool>* quit = nullptr) {
+                                std::atomic<bool>* quit = nullptr,
+                                std::atomic<int>* update_state = nullptr) {
     chose_acid = true;
     out_mode = ModeChoice::Acid;
     out_save = SaveChoice::Disk;
@@ -520,7 +558,7 @@ inline void draw_menu_screen_fb(ModeChoice& out_mode, SaveChoice& out_save,
 
     for (;;) {
         // --- mode select ---
-        int sel = 1; // 0=RECORDER, 1=ACID BOX (default), 2=IMPORT MIDI
+        int sel = 1; // 0=RECORDER, 1=ACID BOX (default), 2=IMPORT MIDI, 3=UPDATE
         auto start = std::chrono::steady_clock::now();
         bool confirmed = false;
         while (!confirmed) {
@@ -528,21 +566,23 @@ inline void draw_menu_screen_fb(ModeChoice& out_mode, SaveChoice& out_save,
             int left = 8 - static_cast<int>(std::chrono::duration_cast<std::chrono::seconds>(
                 std::chrono::steady_clock::now() - start).count());
             if (left < 0) left = 0;
-            draw_mode_menu(fb, sel);
+            const int ustate = update_state ? update_state->load() : 1;
+            draw_mode_menu(fb, sel, ustate);
             char buf[64]; std::snprintf(buf, sizeof(buf), "AUTO ACID BOX IN %2ds", left);
             fb.text(520, 460, buf, 2, 1);
             fb.flush();
             KeyEvent ev;
             if (kr.poll(ev, 100) && ev.value == 1) { // presses only, no autorepeat
                 if (ev.code == KEY_UP || ev.code == KEY_KP8 || ev.code == KEY_LEFT || ev.code == KEY_K)
-                    sel = (sel + 2) % 3;
+                    sel = (sel + 3) % 4;
                 else if (ev.code == KEY_DOWN || ev.code == KEY_KP2 || ev.code == KEY_RIGHT || ev.code == KEY_J)
-                    sel = (sel + 1) % 3;
+                    sel = (sel + 1) % 4;
                 else if (ev.code == KEY_ENTER || ev.code == KEY_KPENTER || ev.code == KEY_SPACE)
                     confirmed = true;
                 else if (ev.code == KEY_A) { sel = 1; confirmed = true; }
                 else if (ev.code == KEY_R) { sel = 0; confirmed = true; }
                 else if (ev.code == KEY_I) { sel = 2; confirmed = true; }
+                else if (ev.code == KEY_U) { sel = 3; confirmed = true; }
                 start = std::chrono::steady_clock::now();
             }
             auto now = std::chrono::steady_clock::now();
@@ -556,6 +596,49 @@ inline void draw_menu_screen_fb(ModeChoice& out_mode, SaveChoice& out_save,
             out_mode = ModeChoice::Import;
             chose_acid = false;
             return;
+        }
+        if (sel == 3) {
+            if (!update_state || update_state->load() != 3) continue; // greyed: ignore
+            // Update mode: one git pull, then back to the menu. No background
+            // polling; a reboot is needed to run the new code.
+            const std::string repo = home_dir() + "/atom-acid";
+            const std::string cmd = "git -C '" + repo + "' pull --ff-only 2>&1";
+            fb.clear(0);
+            fb.rect(0, 0, 800, 30, 1);
+            fb.text(8, 8, "ATOM ACID", 3, 2);
+            fb.text(240, 11, "UPDATE MODE", 4, 2);
+            fb.text(150, 120, "PULLING FROM GITHUB...", 4, 2);
+            fb.flush();
+            FILE* p = ::popen(cmd.c_str(), "r");
+            char line[256] = {0};
+            bool ok = false;
+            if (p) {
+                if (std::fgets(line, sizeof(line), p)) {
+                    ok = std::strstr(line, "Already up to date") != nullptr ||
+                         std::strstr(line, "Fast-forward") != nullptr ||
+                         std::strstr(line, "Updating") != nullptr;
+                }
+                const int rc = ::pclose(p);
+                if (WIFEXITED(rc) && WEXITSTATUS(rc) == 0 && line[0]) ok = true;
+            }
+            update_state->store(ok ? 2 : 3);
+            fb.clear(0);
+            fb.rect(0, 0, 800, 30, 1);
+            fb.text(8, 8, "ATOM ACID", 3, 2);
+            fb.text(240, 11, "UPDATE MODE", 4, 2);
+            fb.text(150, 120, ok ? "UPDATED. REBOOT TO USE THE NEW VERSION." :
+                                   "UPDATE FAILED - CHECK NETWORK", ok ? 4 : 3, 2);
+            fb.text(150, 170, line, 2, 1);
+            fb.text(150, 250, "PRESS ANY KEY TO RETURN", 4, 1);
+            fb.flush();
+            auto start = std::chrono::steady_clock::now();
+            while (!quit || !quit->load()) {
+                KeyEvent ev;
+                if (kr.poll(ev, 100) && ev.value == 1) break;
+                if (std::chrono::duration_cast<std::chrono::seconds>(
+                        std::chrono::steady_clock::now() - start).count() >= 10) break;
+            }
+            continue;
         }
 
         // --- recorder save location ---
@@ -632,6 +715,10 @@ inline int run_recorder(const std::string& base_dir, std::atomic<bool>* quit = n
         play_path.clear();
     };
     auto start_play = [&](const Take& t) {
+        if (!have_tool("aplay")) {
+            lib_msg = "APLAY NOT FOUND (alsa-utils)";
+            return;
+        }
         stop_play();
         play_pid = ::fork();
         if (play_pid == 0) {
@@ -657,11 +744,32 @@ inline int run_recorder(const std::string& base_dir, std::atomic<bool>* quit = n
             rec_pid = -1;
         }
         recording = false;
+        // Validate the finalized WAV. A missing/empty take means the capture
+        // device failed, so remove it instead of leaving a broken file.
+        if (!current_file.empty()) {
+            const long long sz = file_size_bytes(current_file);
+            if (sz >= 0 && sz < 1024) {
+                ::unlink(current_file.c_str());
+                msg = "EMPTY TAKE DISCARDED (NO INPUT?)";
+            } else if (sz < 0) {
+                msg = "RECORDING FAILED (NO FILE)";
+            } else {
+                msg = "SAVED " + current_file.substr(current_file.find_last_of('/') + 1);
+            }
+        }
     };
     auto start_rec = [&]() {
         ensure_dir(dir);
+        if (!have_tool("arecord")) {
+            msg = "ARECORD NOT FOUND (alsa-utils)";
+            return;
+        }
+        if (free_mb(dir) < 20.0) {
+            msg = "LOW DISK SPACE - NOT RECORDING";
+            return;
+        }
         stop_play();
-        current_file = dir + "/rec-" + timestamp() + ".wav";
+        current_file = next_take_path(dir);
         // record line-in/mic via ALSA default capture
         rec_pid = ::fork();
         if (rec_pid == 0) {
@@ -684,19 +792,19 @@ inline int run_recorder(const std::string& base_dir, std::atomic<bool>* quit = n
     };
 
     // prepare capture mixer (best effort)
-    ::system("amixer -c 0 sset 'Capture' 100% cap >/dev/null 2>&1");
-    ::system("amixer -c 0 sset 'Mic' 100% cap >/dev/null 2>&1");
-    ::system("amixer -c 0 sset 'Mic Boost' 2 >/dev/null 2>&1");
-    ::system("amixer -c 0 sset 'Line' 100% cap >/dev/null 2>&1");
-    ::system("amixer -c 0 sset 'Input Source' 'Line' >/dev/null 2>&1");
+    ::system("amixer -D default sset 'Capture' 100% cap >/dev/null 2>&1");
+    ::system("amixer -D default sset 'Mic' 100% cap >/dev/null 2>&1");
+    ::system("amixer -D default sset 'Mic Boost' 2 >/dev/null 2>&1");
+    ::system("amixer -D default sset 'Line' 100% cap >/dev/null 2>&1");
+    ::system("amixer -D default sset 'Input Source' 'Line' >/dev/null 2>&1");
     // and make sure playback is audible when auditioning takes
-    ::system("amixer -c 0 sset 'Master' 100% unmute >/dev/null 2>&1");
-    ::system("amixer -c 0 sset 'PCM' 100% unmute >/dev/null 2>&1");
-    ::system("amixer -c 0 sset 'Headphone' 100% unmute >/dev/null 2>&1");
-    ::system("amixer -c 0 sset 'Speaker' 100% unmute >/dev/null 2>&1");
+    ::system("amixer -D default sset 'Master' 100% unmute >/dev/null 2>&1");
+    ::system("amixer -D default sset 'PCM' 100% unmute >/dev/null 2>&1");
+    ::system("amixer -D default sset 'Headphone' 100% unmute >/dev/null 2>&1");
+    ::system("amixer -D default sset 'Speaker' 100% unmute >/dev/null 2>&1");
 
     refresh_takes();
-    current_file = dir + "/rec-" + timestamp() + ".wav";
+    current_file = next_take_path(dir);
     draw_recorder(fb, current_file, "READY", 0, false, "PRESS ENTER TO RECORD",
                   static_cast<int>(takes.size()), free_mb(dir));
     fb.flush();
@@ -811,12 +919,12 @@ inline int run_recorder(const std::string& base_dir, std::atomic<bool>* quit = n
         if (kr.poll(ev, 100) && ev.value != 2) {
             if (ev.code == KEY_ENTER || ev.code == KEY_KPENTER || ev.code == KEY_SPACE) {
                 if (!recording) start_rec();
-                else { stop_rec(); msg = "SAVED"; refresh_takes(); }
+                else { stop_rec(); refresh_takes(); }
             } else if (ev.code == KEY_R || ev.code == KEY_KPASTERISK) {
                 if (recording) stop_rec();
                 start_rec();
             } else if (ev.code == KEY_L || ev.code == KEY_KP7) {
-                if (recording) { stop_rec(); msg = "SAVED"; }
+                if (recording) { stop_rec(); }
                 refresh_takes();
                 lib_sel = 0;
                 confirm_del = false;
@@ -857,6 +965,20 @@ inline int run_recorder(const std::string& base_dir, std::atomic<bool>* quit = n
                 msg = "RECORDING STOPPED (ARECORD EXITED)";
                 refresh_takes();
             }
+        }
+        if (recording && rec_pid > 0) {
+            // Health checks: disk and input. A runaway take should never fill
+            // the disk or silently record nothing.
+            const double free = free_mb(dir);
+            if (free >= 0.0 && free < 20.0) {
+                stop_rec();
+                msg = "STOPPED: DISK ALMOST FULL";
+                refresh_takes();
+            }
+            const auto secs = std::chrono::duration_cast<std::chrono::seconds>(
+                std::chrono::steady_clock::now() - rec_start).count();
+            if (secs >= 3 && file_size_bytes(current_file) < 4096)
+                msg = "WARNING: NO INPUT SIGNAL";
         }
     }
     stop_play();

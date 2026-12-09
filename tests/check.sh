@@ -26,7 +26,8 @@ int main() {
     keypad_key(t, KEY_KP8, 1);  assert(pset.load() == 7);
     keypad_key(t, KEY_KPPLUS, 2); assert(inc.load() == 2);
     keypad_key(t, KEY_KPMINUS, 1); assert(dec.load() == 1);
-    keypad_key(t, KEY_KPASTERISK, 1); assert(gro.load());
+    keypad_key(t, KEY_KPASTERISK, 1); assert(!gro.load()); // safety: tap does nothing
+    keypad_key(t, KEY_KPASTERISK, 2); assert(gro.load());  // hold (autorepeat) rolls
     keypad_key(t, KEY_KPSLASH, 1); assert(gso.load());
     keypad_key(t, KEY_KPENTER, 1); assert(!play.load());
     keypad_key(t, KEY_KPENTER, 1); assert(play.load());
@@ -37,7 +38,7 @@ int main() {
     // selected knob cycles modulo 6 (PARAM page), KP9=+1, DOT=-1
     keypad_key(t, KEY_KP9, 1); assert(sel.load() == 1);
     keypad_key(t, KEY_KPDOT, 1); assert(sel.load() == 0);
-    keypad_key(t, KEY_KPDOT, 1); assert(sel.load() == 5);
+    keypad_key(t, KEY_KPDOT, 1); assert(sel.load() == 6);
     keypad_key(t, KEY_KPPLUS, 0); assert(inc.load() == 2);
     std::puts("keypad mapping ok");
     return 0;

@@ -20,6 +20,7 @@
 #include <cstdlib>
 #include <cctype>
 #include <cstring>
+#include <fstream>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -84,6 +85,13 @@ struct Runtime {
     std::atomic<unsigned long long> rendered{0};
     // Reverb depth cycled by the keypad's 00 key (0..3). Applies to fx.rev_mix.
     std::atomic<int> rev_depth{1};
+    // Clock division counter for the mod envelope (one per Runtime, so the
+    // sequencer clock stays the single timing source).
+    int mod_tick_{0};
+    // Startup update check (no network => "offline", no further attempts).
+    std::atomic<int> update_state{0}; // 0 unknown, 1 offline, 2 up to date, 3 update available
+    std::atomic<bool> update_checking{false};
+    char update_hash[16]{};
 
     Runtime() {
         gen_seed.store(static_cast<std::uint32_t>(std::time(nullptr)));
@@ -356,6 +364,30 @@ constexpr long long kClockTimeoutMs = 700;
         rt.note_in.store(value >= 64);
         return;
     }
+    case 85: { // transpose semitones -12..+12, centered at 64
+        const int semi = std::clamp(value - 64, -12, 12);
+        std::lock_guard<std::mutex> lock(rt.mu);
+        rt.seq.transpose_semi = semi;
+        return;
+    }
+    case 86: { // mod envelope amount: 0..3 octaves of log-cutoff movement
+        std::lock_guard<std::mutex> lock(rt.mu);
+        rt.voice.mod_amount = static_cast<float>(value) / 127.0f;
+        rt.voice.configure();
+        return;
+    }
+    case 87: { // mod rate: 0 off, 1 1/4, 2 1/8, 3 1/16, 4 1/32, 5 1/8T, 6 1/16T, 7 1/2
+        std::lock_guard<std::mutex> lock(rt.mu);
+        rt.voice.mod_rate = std::clamp(value, 0, 7);
+        rt.mod_tick_ = 0;
+        return;
+    }
+    case 88: { // analog response: 0.5..2.0x active envelope stage time
+        std::lock_guard<std::mutex> lock(rt.mu);
+        rt.voice.analog_response = 0.5f + 1.5f * (static_cast<float>(value) / 127.0f);
+        rt.voice.configure();
+        return;
+    }
     default: return;
     }
     std::lock_guard<std::mutex> lock(rt.mu);
@@ -371,6 +403,7 @@ constexpr long long kClockTimeoutMs = 700;
     case 3: k.drive = std::clamp(k.drive + dir * 0.05f, 0.5f, 3.0f); break;
     case 4: k.accent = std::clamp(k.accent + dir * 0.02f, 0.0f, 1.0f); break;
     case 5: rt.seq.transpose_oct = std::clamp(rt.seq.transpose_oct + dir, -2, 2); break;
+    case 6: rt.seq.transpose_semi = std::clamp(rt.seq.transpose_semi + dir, -12, 12); break;
     default: return;
     }
     std::lock_guard<std::mutex> lock(rt.mu);
@@ -400,6 +433,18 @@ void on_clock(Runtime& rt, std::chrono::steady_clock::time_point now) {
     // stale 48/96 PPQN setting, which would halve or quarter the tempo.
     if (rt.seq.ticks_per_beat != 24) rt.seq.set_ticks_per_beat(24);
     rt.seq.clock(rt.voice, rt.midi_held.load());
+    // Clocked mod-envelope retrigger. Reuses the same clock pulse; no second
+    // timing engine. Rates are in 24-PPQN ticks.
+    static constexpr int kDivs[8] = {0, 24, 12, 6, 3, 8, 4, 48};
+    const int rate = std::clamp(rt.voice.mod_rate, 0, 7);
+    if (rate > 0) {
+        if (++rt.mod_tick_ >= kDivs[rate]) {
+            rt.mod_tick_ = 0;
+            rt.voice.mod_trigger();
+        }
+    } else {
+        rt.mod_tick_ = 0;
+    }
 }
 
 void write_wav(const char* path, const std::vector<std::int16_t>& samples, int rate) {
@@ -438,6 +483,12 @@ std::string bank_path() {
     return "/tmp/atom-acid-patterns.dat";
 }
 
+// Honour the imported file's tempo unless ATOM_ACID_IMPORT_BPM=0.
+[[maybe_unused]] bool import_bpm_override() {
+    const char* e = std::getenv("ATOM_ACID_IMPORT_BPM");
+    return !(e && std::strcmp(e, "0") == 0);
+}
+
 [[maybe_unused]] bool save_bank(Runtime& rt) {
     std::lock_guard<std::mutex> lock(rt.mu);
     const std::string path = bank_path();
@@ -457,6 +508,7 @@ std::string bank_path() {
     for (int i = 0; i < 5; ++i)
         std::fprintf(f, "knob %s %f\n", kn[i], static_cast<double>(kv[i]));
     std::fprintf(f, "octave %d\n", rt.seq.transpose_oct);
+    std::fprintf(f, "transpose %d\n", rt.seq.transpose_semi);
     for (int p = 0; p < Sequencer::kPatterns; ++p) {
         // Skip empty slots so a small set stays a small file. The importer and
         // step editor mark a slot used as soon as they write to it.
@@ -511,6 +563,10 @@ std::string bank_path() {
             int o;
             if (std::sscanf(line, "%*s %d", &o) == 1)
                 rt.seq.transpose_oct = std::clamp(o, -2, 2);
+        } else if (!std::strcmp(key, "transpose")) {
+            int t;
+            if (std::sscanf(line, "%*s %d", &t) == 1)
+                rt.seq.transpose_semi = std::clamp(t, -12, 12);
         } else if (!std::strcmp(key, "knob")) {
             char name[32];
             double v;
@@ -1007,7 +1063,7 @@ int run_import_menu(Runtime& rt, std::atomic<bool>* quit) {
     fb.flush();
     const int imported = import_midi_dir(rt.seq, folder);
     if (imported > 0) {
-        if (rt.seq.import_tempo > 0.0f)
+        if (import_bpm_override() && rt.seq.import_tempo > 0.0f)
             rt.base_bpm.store(rt.seq.import_tempo);
         save_bank(rt);
     }
@@ -1019,6 +1075,51 @@ int run_import_menu(Runtime& rt, std::atomic<bool>* quit) {
         KeyEvent ev;
         if (kr.poll(ev, 100) && ev.value == 1) return imported;
     }
+}
+
+// ---- lightweight startup update check ----
+// One ping, then one git call. No network -> "offline" forever (no retries,
+// no background polling). This runs once at boot in a detached thread and
+// never touches the audio path.
+[[maybe_unused]] void update_check_once(Runtime& rt) {
+    if (rt.update_checking.exchange(true)) return;
+    if (std::system("ping -c1 -W2 8.8.8.8 >/dev/null 2>&1") != 0) {
+        rt.update_state.store(1); // offline
+        return;
+    }
+    std::string dir = ".";
+    const char* home = std::getenv("HOME");
+    if (home && *home) dir = std::string(home) + "/atom-acid";
+    if (!std::ifstream(dir + "/.git/HEAD").good()) dir = ".";
+    const std::string cmd =
+        "(cd '" + dir + "' && git fetch -q --depth=1 origin main >/dev/null 2>&1 && "
+        "git rev-parse --short=8 origin/main) 2>/dev/null";
+    FILE* p = ::popen(cmd.c_str(), "r");
+    char hash[32] = {0};
+    if (p && std::fgets(hash, sizeof(hash), p)) {
+        const std::size_t n = std::strcspn(hash, "\r\n");
+        std::memcpy(rt.update_hash, hash, std::min<std::size_t>(n, 8));
+    }
+    if (p) ::pclose(p);
+    if (!rt.update_hash[0]) {
+        rt.update_state.store(1); // git/network failed; stay silent-ish
+        return;
+    }
+    const std::string local_cmd =
+        "(cd '" + dir + "' && git rev-parse --short=8 HEAD) 2>/dev/null";
+    FILE* q = ::popen(local_cmd.c_str(), "r");
+    char cur[32] = {0};
+    if (q) {
+        std::fgets(cur, sizeof(cur), q);
+        std::fclose(q);
+    }
+    if (!cur[0]) {
+        rt.update_state.store(1);
+        return;
+    }
+    const std::size_t n = std::strcspn(cur, "\r\n");
+    rt.update_state.store(
+        n >= 8 && std::strncmp(cur, rt.update_hash, 8) == 0 ? 2 : 3);
 }
 
 int run_target(Runtime& rt) {
@@ -1105,6 +1206,9 @@ int run_target(Runtime& rt) {
             vs.bpm = rt.bpm.load();
             vs.set_bpm = rt.base_bpm.load();
             vs.step_count = snap.length();
+            vs.mod_rate = rt.voice.mod_rate;
+            vs.mod_amount = static_cast<int>(rt.voice.mod_amount * 100.0f);
+            vs.update_state = rt.update_state.load();
             fill_clock_view(rt, vs);
             const auto t_draw0 = std::chrono::steady_clock::now();
             draw_screen(fb, snap, vs);
@@ -1212,13 +1316,16 @@ int main(int argc, char** argv) {
     const int n_gen = populate_genre_bank(rt.seq, n_imp);
     if (n_gen > 0) save_bank(rt);
     // Play imported songs at their own tempo, not the box's default.
-    if (n_imp > 0 && rt.seq.import_tempo > 0.0f)
+    if (n_imp > 0 && import_bpm_override() && rt.seq.import_tempo > 0.0f)
         rt.base_bpm.store(rt.seq.import_tempo);
     g_quit = &rt.quit;
     std::signal(SIGINT, on_signal);
     std::signal(SIGTERM, on_signal);
     (void)argc;
     (void)argv;
+    // One-shot startup update check (ping + git hash). Offline => grey menu
+    // entry, no retries. Runs once, off the audio/render path.
+    std::thread update_thread([&rt] { update_check_once(rt); });
     // Own the VT completely: no console text can overlay the framebuffer UI.
     VtGraphics vt;
     vt.enter();
@@ -1229,7 +1336,7 @@ int main(int argc, char** argv) {
         SaveChoice sc = SaveChoice::Disk;
         std::string rec_dir;
         bool acid = true;
-        draw_menu_screen_fb(mc, sc, rec_dir, acid, &rt.quit);
+        draw_menu_screen_fb(mc, sc, rec_dir, acid, &rt.quit, &rt.update_state);
         if (acid) break;
         if (mc == ModeChoice::Import) {
             run_import_menu(rt, &rt.quit);
@@ -1237,7 +1344,9 @@ int main(int argc, char** argv) {
         }
         run_recorder(rec_dir, &rt.quit);
     }
-    return run_target(rt);
+    const int rc = run_target(rt);
+    if (update_thread.joinable()) update_thread.join();
+    return rc;
 #else
     const int seconds = argc > 1 ? std::atoi(argv[1]) : 4;
     const char* wav = argc > 2 ? argv[2] : "/tmp/opencode/atom-acid-test.wav";

@@ -111,7 +111,7 @@ inline void keypad_key(KeypadTarget& t, std::uint16_t code, int value) {
             const int max_steps = t.step_count->load();
             t.sel_pad->store((p + dir + max_steps) % max_steps);
         } else if (t.selected) {
-            t.selected->store((t.selected->load() + dir + 6) % 6);
+            t.selected->store((t.selected->load() + dir + 7) % 7);
         }
         break;
     }
@@ -157,7 +157,18 @@ inline void keypad_key(KeypadTarget& t, std::uint16_t code, int value) {
             const int q = t.ppqn->load();
             t.ppqn->store(q >= 96 ? 24 : (q >= 48 ? 96 : 48));
         }
-        else if (t.gen_roll) t.gen_roll->store(true);
+        else if (value == 2 && t.gen_roll) {
+            // Safety: on PARAM/SYS the roll (G) only fires on a long hold
+            // (autorepeat) so a stray tap can never rewrite a good pattern.
+            static auto last_roll = std::chrono::steady_clock::time_point{};
+            static bool first = true;
+            const auto now = std::chrono::steady_clock::now();
+            if (first || now - last_roll > std::chrono::milliseconds(400)) {
+                t.gen_roll->store(true);
+                last_roll = now;
+                first = false;
+            }
+        }
         break;
     case KEY_KPSLASH:
         if (page == 1) { if (t.cmd_acc) t.cmd_acc->store(true); }

@@ -326,6 +326,9 @@ struct ViewState {
     int ppqn = 24;
     bool clock_ok = true;
     bool external = false; // currently following the external MIDI clock
+    int mod_rate = 0;      // 0..7, 0 off
+    int mod_amount = 0;    // 0..100
+    int update_state = 1;  // 0 checking, 1 offline/no update, 2 up-to-date, 3 available
 };
 
 // Draw the instrument: a cluster of eight-sector analog screens.
@@ -434,23 +437,25 @@ inline void draw_screen(Canvas& c, const Sequencer& seq, const ViewState& vs) {
         gauge(gy, "PPQN", qfrac, std::to_string(vs.ppqn));
     }
 
-    // ---- bottom knob wheels: CUT RES DEC DRV ACC OCT ----
+    // ---- bottom knob wheels: CUT RES DEC DRV ACC OCT TRN ----
     const int ky = 426;
-    const char* kn[6] = {"CUT", "RES", "DEC", "DRV", "ACC", "OCT"};
-    const float kv[6] = {
+    const char* kn[7] = {"CUT", "RES", "DEC", "DRV", "ACC", "OCT", "TRN"};
+    const float kv[7] = {
         seq.knobs.cutoff / 8000.0f, seq.knobs.resonance,
         seq.knobs.decay / 10.0f, seq.knobs.drive / 3.0f, seq.knobs.accent,
-        static_cast<float>(seq.transpose_oct + 2) / 4.0f
+        static_cast<float>(seq.transpose_oct + 2) / 4.0f,
+        static_cast<float>(seq.transpose_semi + 12) / 24.0f
     };
-    char val[6][10];
+    char val[7][10];
     std::snprintf(val[0], sizeof(val[0]), "%4.0f", seq.knobs.cutoff);
     std::snprintf(val[1], sizeof(val[1]), "%4.0f", seq.knobs.resonance * 100.0f);
     std::snprintf(val[2], sizeof(val[2]), "%4.1f", seq.knobs.decay);
     std::snprintf(val[3], sizeof(val[3]), "%4.2f", seq.knobs.drive);
     std::snprintf(val[4], sizeof(val[4]), "%4.0f", seq.knobs.accent * 100.0f);
     std::snprintf(val[5], sizeof(val[5]), "%+d", seq.transpose_oct);
-    for (int i = 0; i < 6; ++i) {
-        const int kx = 34 + i * 128;
+    std::snprintf(val[6], sizeof(val[6]), "%+d", seq.transpose_semi);
+    for (int i = 0; i < 7; ++i) {
+        const int kx = 20 + i * 112;
         const bool sel = vs.page == 0 && vs.selected == i;
         draw_ring_seg(c, kx, ky, 26, 34, 0, 360, sel ? 4 : 5);
         draw_ring_seg(c, kx, ky, 16, 24, 0, 360, 2);
@@ -470,9 +475,17 @@ inline void draw_screen(Canvas& c, const Sequencer& seq, const ViewState& vs) {
         c.text(8, H - 14,
                "CLOCK: / SRC AUTO-INT-EXT · * PPQN · 0 TAP · +/- ROW · EXT=MIDI 24PPQN",
                3, 1);
-    else
+    else if (vs.page == 3) {
+        char buf[80];
+        const char* up = vs.update_state == 0 ? "CHECK" : vs.update_state == 1 ? "OFF"
+                        : vs.update_state == 2 ? "OK" : "NEW";
+        std::snprintf(buf, sizeof(buf),
+                      "SYS MOD:%d AMT:%d%%  UPDATE:%s  (G ROLL · H SONG)",
+                      vs.mod_rate, vs.mod_amount, up);
+        c.text(8, H - 14, buf, 3, 1);
+    } else
         c.text(8, H - 14,
-               "NUM: 1-8 PAT · 9/. SEL · +/- TURN · 0 TAP · * ROLL · / SONG · ENT PLAY",
+               "NUM: 1-8 PAT · 9/. SEL · +/- TURN · 0 TAP · * HOLD ROLL · / SONG · ENT PLAY",
                3, 1);
     c.text(590, H - 14,
            vs.external ? "CLK FM1" : (vs.clock_ok ? "CLK INT" : "NO CLK"),
