@@ -1080,7 +1080,9 @@ int run_import_menu(Runtime& rt, std::atomic<bool>* quit) {
 // ---- lightweight startup update check ----
 // One ping, then one git call. No network -> "offline" forever (no retries,
 // no background polling). This runs once at boot in a detached thread and
-// never touches the audio path.
+// never touches the audio path. The branch compared is the one the app is
+// actually on (so pushing to a feature branch is still detected) and can be
+// overridden with ATOM_UPDATE_BRANCH.
 [[maybe_unused]] void update_check_once(Runtime& rt) {
     if (rt.update_checking.exchange(true)) return;
     if (std::system("ping -c1 -W2 8.8.8.8 >/dev/null 2>&1") != 0) {
@@ -1091,9 +1093,28 @@ int run_import_menu(Runtime& rt, std::atomic<bool>* quit) {
     const char* home = std::getenv("HOME");
     if (home && *home) dir = std::string(home) + "/atom-acid";
     if (!std::ifstream(dir + "/.git/HEAD").good()) dir = ".";
+    // Which branch do we compare? Default: the current local branch, so the
+    // check follows wherever the project's actual work lives.
+    std::string branch;
+    if (const char* e = std::getenv("ATOM_UPDATE_BRANCH"); e && *e) {
+        branch = e;
+    } else {
+        const std::string br_cmd = "(cd '" + dir + "' && git symbolic-ref --short HEAD) 2>/dev/null";
+        FILE* bp = ::popen(br_cmd.c_str(), "r");
+        char b[64] = {0};
+        if (bp) {
+            if (std::fgets(b, sizeof(b), bp)) {
+                const std::size_t n = std::strcspn(b, "\r\n");
+                if (n > 0 && n < sizeof(b)) branch.assign(b, n);
+            }
+            std::fclose(bp);
+        }
+        if (branch.empty()) branch = "main";
+    }
     const std::string cmd =
-        "(cd '" + dir + "' && git fetch -q --depth=1 origin main >/dev/null 2>&1 && "
-        "git rev-parse --short=8 origin/main) 2>/dev/null";
+        "(cd '" + dir + "' && git fetch -q --depth=1 origin '" + branch +
+        "' >/dev/null 2>&1 && git rev-parse --short=8 origin/'" + branch +
+        "') 2>/dev/null";
     FILE* p = ::popen(cmd.c_str(), "r");
     char hash[32] = {0};
     if (p && std::fgets(hash, sizeof(hash), p)) {

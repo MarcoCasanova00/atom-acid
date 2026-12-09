@@ -602,7 +602,26 @@ inline void draw_menu_screen_fb(ModeChoice& out_mode, SaveChoice& out_save,
             // Update mode: one git pull, then back to the menu. No background
             // polling; a reboot is needed to run the new code.
             const std::string repo = home_dir() + "/atom-acid";
-            const std::string cmd = "git -C '" + repo + "' pull --ff-only 2>&1";
+            // Pull the same branch the check compared (env override wins).
+            std::string branch;
+            if (const char* e = std::getenv("ATOM_UPDATE_BRANCH"); e && *e) {
+                branch = e;
+            } else {
+                const std::string br_cmd =
+                    "(git -C '" + repo + "' symbolic-ref --short HEAD) 2>/dev/null";
+                FILE* bp = ::popen(br_cmd.c_str(), "r");
+                char b[64] = {0};
+                if (bp) {
+                    if (std::fgets(b, sizeof(b), bp)) {
+                        const std::size_t n = std::strcspn(b, "\r\n");
+                        if (n > 0 && n < sizeof(b)) branch.assign(b, n);
+                    }
+                    std::fclose(bp);
+                }
+                if (branch.empty()) branch = "main";
+            }
+            const std::string cmd =
+                "git -C '" + repo + "' pull --ff-only origin '" + branch + "' 2>&1";
             fb.clear(0);
             fb.rect(0, 0, 800, 30, 1);
             fb.text(8, 8, "ATOM ACID", 3, 2);
