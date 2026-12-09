@@ -19,7 +19,9 @@ int main() {
     std::atomic<int> sel{0}, inc{0}, dec{0}, page{0}, pset{-1};
     std::atomic<bool> play{true}, gro{false}, gso{false};
     std::atomic<float> bpm{130.0f};
-    KeypadTarget t{&sel, &play, &inc, &dec, &page, &pset, &gro, &gso, &bpm};
+    KeypadTarget t{&sel, &play, &inc, &dec, &page, nullptr, &pset, nullptr,
+                   &gro, &gso, &bpm, nullptr, nullptr, nullptr, nullptr,
+                   nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
     keypad_key(t, KEY_KP1, 1);  assert(pset.load() == 0);
     keypad_key(t, KEY_KP8, 1);  assert(pset.load() == 7);
     keypad_key(t, KEY_KPPLUS, 2); assert(inc.load() == 2);
@@ -29,7 +31,13 @@ int main() {
     keypad_key(t, KEY_KPENTER, 1); assert(!play.load());
     keypad_key(t, KEY_KPENTER, 1); assert(play.load());
     keypad_key(t, KEY_NUMLOCK, 1); assert(page.load() == 1);
-    keypad_key(t, KEY_KPDOT, 1); assert(sel.load() == 1);
+    keypad_key(t, KEY_NUMLOCK, 1); assert(page.load() == 2);
+    keypad_key(t, KEY_NUMLOCK, 1); assert(page.load() == 3);
+    keypad_key(t, KEY_NUMLOCK, 1); assert(page.load() == 0);
+    // selected knob cycles modulo 6 (PARAM page), KP9=+1, DOT=-1
+    keypad_key(t, KEY_KP9, 1); assert(sel.load() == 1);
+    keypad_key(t, KEY_KPDOT, 1); assert(sel.load() == 0);
+    keypad_key(t, KEY_KPDOT, 1); assert(sel.load() == 5);
     keypad_key(t, KEY_KPPLUS, 0); assert(inc.load() == 2);
     std::puts("keypad mapping ok");
     return 0;
