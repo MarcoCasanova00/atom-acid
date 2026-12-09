@@ -222,12 +222,19 @@ Two additive DSP layers, both off by default (CC 86 = 0, CC 88 = 1.0):
 | 80 | Clock source (0 AUTO, 1 INT, 2 EXT) |
 | 81 | Legato (≥64 on, <64 per-step) |
 | 82 | Bank A–K |
-| 84 | Live MIDI note input on/off |
+| 84 | Live MIDI note input on/off (default on) |
 | 85 | Transpose semitones (−12…+12, centered at 64) |
 | 86 | Rhythmic mod-envelope amount (0–3 octaves of log-cutoff movement) |
 | 87 | Mod-envelope rate (0 off, 1 1/4, 2 1/8, 3 1/16, 4 1/32, 5 1/8T, 6 1/16T, 7 1/2) |
 | 88 | Analog response (0.5–2.0× envelope stage time) |
 | Program Change | Absolute pattern 0–175 (A01 = 0, K16 = 175) |
+
+**Live MIDI keyboard:** any USB MIDI keyboard (e.g. Cantabile MK2) can play
+the voice — the app subscribes to every MIDI input port, so notes arrive
+without any setup. Overlapping notes glide (legato). The sequencer keeps
+running under you; CC 84 gates note input if you ever want the keyboard to
+only control the DAW. (Older builds only subscribed to the FM-1 port, which
+is why a keyboard's notes were ignored.)
 
 ---
 

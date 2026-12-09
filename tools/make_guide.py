@@ -203,7 +203,7 @@ def build(workdir):
         ("78 / 82", "Slot in current bank / bank A–K."),
         ("79 / 80", "Internal PPQN / clock source (0 AUTO, 1 INT, 2 EXT)."),
         ("81", "Legato (≥64 on, <64 per-step plucks)."),
-        ("84", "Live MIDI note input on/off."),
+        ("84", "Live MIDI note input on/off (default on) — any USB MIDI keyboard plays the voice."),
         ("85", "Transpose semitones (−12…+12, centred at 64)."),
         ("86 / 87", "Mod-envelope amount (0–3 octaves) / rate (0 off … 7)."),
         ("88", "Analog response (0.5–2.0×)."),

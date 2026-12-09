@@ -760,36 +760,14 @@ struct AlsaAudio {
     }
 };
 
-bool contains_ci(const char* hay, const char* needle) {
-    const std::size_t n = std::strlen(needle);
-    if (n == 0) return true;
-    for (; *hay; ++hay) {
-        std::size_t i = 0;
-        while (i < n && hay[i] &&
-               std::tolower(static_cast<unsigned char>(hay[i])) ==
-                   std::tolower(static_cast<unsigned char>(needle[i])))
-            ++i;
-        if (i == n) return true;
-    }
-    return false;
-}
-
-bool is_fm1_port(const char* name) {
-    if (!name) return false;
-    // Override for unusual firmware names: ATOM_FM1_PORT=FM-1
-    const char* want = std::getenv("ATOM_FM1_PORT");
-    if (want && *want) return contains_ci(name, want);
-    // FM-FAM's USB MIDI port is class-compliant; its name normally holds FM-1.
-    return contains_ci(name, "FM-1") || contains_ci(name, "FM1") ||
-           contains_ci(name, "FM_1") || contains_ci(name, "M-VAVE") ||
-           contains_ci(name, "JIANT");
-}
-
-// Subscribe to every FM-1 port that is not already subscribed. Asking the
-// sequencer first (instead of keeping a list of client:port keys) makes this
-// safe to run once a second and immune to ALSA reusing an id for a replugged
-// device; a clock is still delivered exactly once.
-void subscribe_fm1(snd_seq_t* seq, int port) {
+// Subscribe to every MIDI input-capable port so live notes from any USB MIDI
+// keyboard (Cantabile MK2, etc.) reach the voice. Clock/transport handling
+// stays identical — a keyboard sends no clock, and the FM-1 clock still
+// arrives through the same subscription. Asking the sequencer first (instead
+// of keeping a list of client:port keys) makes this safe to run once a second
+// and immune to ALSA reusing an id for a replugged device; a clock is still
+// delivered exactly once.
+void subscribe_all_inputs(snd_seq_t* seq, int port) {
     snd_seq_client_info_t* ci = nullptr;
     snd_seq_port_info_t* pi = nullptr;
     snd_seq_client_info_alloca(&ci);
@@ -798,12 +776,12 @@ void subscribe_fm1(snd_seq_t* seq, int port) {
     while (snd_seq_query_next_client(seq, ci) >= 0) {
         const int client = snd_seq_client_info_get_client(ci);
         if (client == snd_seq_client_id(seq)) continue;
+        if (client == 0) continue; // system timer client
         snd_seq_port_info_set_client(pi, client);
         snd_seq_port_info_set_port(pi, -1);
         while (snd_seq_query_next_port(seq, pi) >= 0) {
             const unsigned caps = snd_seq_port_info_get_capability(pi);
             if (!(caps & SND_SEQ_PORT_CAP_READ)) continue;
-            if (!is_fm1_port(snd_seq_port_info_get_name(pi))) continue;
             snd_seq_port_subscribe_t* sub = nullptr;
             snd_seq_port_subscribe_alloca(&sub);
             snd_seq_addr_t sender{}, dest{};
@@ -831,7 +809,7 @@ void run_midi(Runtime& rt) {
         seq, "FM1 clock in",
         SND_SEQ_PORT_CAP_WRITE | SND_SEQ_PORT_CAP_SUBS_WRITE,
         SND_SEQ_PORT_TYPE_APPLICATION | SND_SEQ_PORT_TYPE_MIDI_GENERIC);
-    subscribe_fm1(seq, port);
+    subscribe_all_inputs(seq, port);
     // ALSA does not always broadcast PORT_START to a running client, and the
     // FM-1 can be plugged in after boot: rescan once a second. `subs` makes
     // this idempotent, so a clock is never delivered twice.
@@ -876,7 +854,7 @@ void run_midi(Runtime& rt) {
             const auto n = std::chrono::steady_clock::now();
             if (n - last_scan >= std::chrono::seconds(1)) {
                 last_scan = n;
-                subscribe_fm1(seq, port);
+                subscribe_all_inputs(seq, port);
             }
         }
         // Safety net: release a note whose note-off was lost (unplug, dropped
@@ -994,7 +972,7 @@ void run_midi(Runtime& rt) {
                 break;
             }
             case SND_SEQ_EVENT_PORT_START:
-                subscribe_fm1(seq, port);
+                subscribe_all_inputs(seq, port);
                 break;
             case SND_SEQ_EVENT_PORT_EXIT:
                 // A replugged FM-1 is found again by the periodic rescan.
