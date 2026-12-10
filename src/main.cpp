@@ -490,14 +490,18 @@ constexpr long long kClockTimeoutMs = 700;
         return;
     }
     if (page == 2) {
-        // SOUND: per-track parameter rows.
+        // SOUND: per-track parameter rows + a COLORS palette row.
         std::lock_guard<std::mutex> lock(rt.mu);
         const int ps = rt.pat_set.exchange(-1);
         if (ps >= 0) rt.gst.curTrack = ps;
         const int t = rt.gst.curTrack;
-        const int nrows = (t < kGBDrums) ? 3 : 5;
+        const int nrows = (t < kGBDrums ? 3 : 5) + 1;
         const int row = std::clamp(rt.selected.load(), 0, nrows - 1);
-        if (row == 0 && dir != 0) {
+        if (row == nrows - 1) {
+            if (dir != 0)
+                rt.gst.palette = (rt.gst.palette + dir + kBit1PaletteCount) %
+                                 kBit1PaletteCount;
+        } else if (row == 0 && dir != 0) {
             const int cnt = (t < kGBDrums) ? std::max(1, rt.kit.sound_count()) : 4;
             rt.gst.sound[t] = (rt.gst.sound[t] + dir + cnt) % cnt;
             if (t == GB_BASS) apply_gb_program(rt.gbass, GB_BASS, rt.gst.sound[t]);

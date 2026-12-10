@@ -209,9 +209,11 @@ def build(workdir):
                    "16-step, 8-track pattern machine (KICK SNARE CLAP CHAT OHAT PERC "
                    "BASS LEAD) with the authentic MC-303 drum kit (real ROM samples, "
                    "shipped as data/drumkit.bin) and two synth voices from the same "
-                   "engine. It has its own visual identity — a green-phosphor CRT "
-                   "look with chrome bars, starfields and scanlines, inspired by the "
-                   "DOS demoscene — so the two boxes are instantly distinguishable."))
+                   "engine. It has its own visual identity — a 1-bit PlayLoop-FM-style "
+                   "look (like the Playdate): crisp two-tone dither graphics with 8 "
+                   "selectable color palettes (NIGHT, MINT, AMBER, BLUE, LILAC, "
+                   "FLAME, BONE, PAPER), picked on the SOUND page's COLORS row — "
+                   "so the two boxes are instantly distinguishable."))
     story.append(P("Keypad", "h2"))
     story.append(kv_table([
         ("KP1–8", "PATTERN: select pattern 1–8 · TRACK/SOUND/MIXER: select track."),
@@ -226,16 +228,16 @@ def build(workdir):
     ]))
     story.append(P("Pages", "h2"))
     story.append(kv_table([
-        ("PATTERN", "8×16 grid over a starfield; velocity = brightness; level tick under each drum."),
+        ("PATTERN", "8×16 1-bit grid; velocity = dither density; level tick under each drum."),
         ("TRACK", "Per-track sound choice (34 kit sounds / 4 bass + 4 lead programs), tune, mute."),
-        ("SOUND", "Sound/level rows plus a moving plasma ribbon."),
-        ("MIXER", "Chrome faders per track + master + FX send, with peak markers."),
+        ("SOUND", "Sound/level parameter rows plus the COLORS palette row."),
+        ("MIXER", "1-bit faders per track + master + FX send, with peak markers."),
     ]))
     story.append(Spacer(1, 3 * mm))
     for img, cap in ((shots[3], "PATTERN page: the 8×16 grid."),
                      (shots[4], "TRACK page: instrument per track."),
                      (shots[5], "SOUND page: per-sound rows."),
-                     (shots[6], "MIXER page: chrome faders.")):
+                     (shots[6], "MIXER page: 1-bit faders.")):
         story.append(Image(img, width=120 * mm, height=72 * mm))
         story.append(P(cap, "note"))
     story.append(P("Patterns are stored in `patterns-gb.dat` (override "

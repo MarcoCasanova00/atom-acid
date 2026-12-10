@@ -26,7 +26,7 @@ into the instrument, draws to the framebuffer, and plays a long-tailed,
 | **Keypad** | Full control from a USB numpad (LK22) — banks, slots, knobs, pages |
 | **Live performance** | Switch banks/slots live; octave transpose; reverb depth |
 | **Synth voice** | 303-style saw/square/triangle + sub-octave, 4-pole ladder filter, analog drift, drive, siren LFO, echo + reverb |
-| **Groovebox** | Second instrument from the boot menu: 16-step × 8-track MC-303-style machine (KICK…LEAD) with the **authentic MC-303 drum kit**, 4 bass + 4 lead programs, its own bank and its own green-CRT visual identity |
+| **Groovebox** | Second instrument from the boot menu: 16-step × 8-track MC-303-style machine (KICK…LEAD) with the **authentic MC-303 drum kit**, 4 bass + 4 lead programs, its own bank and a **1-bit PlayLoop-style look with 8 selectable color palettes** |
 
 ---
 
@@ -203,9 +203,10 @@ The boot menu's **GROOVEBOX** entry starts a second instrument: a 16-step,
 the **authentic MC-303 drum kit** (34 real ROM samples, shipped as
 `data/drumkit.bin`) and two synth voices from the same engine as the acid box.
 
-It has its own identity: a **green-phosphor CRT** look (chrome gradient bars,
-starfields, scanlines, beveled panels) inspired by the DOS demoscene, so it is
-instantly distinguishable from the amber acid box.
+It has its own identity, instantly distinguishable from the amber acid box:
+a **1-bit PlayLoop-FM-style look** (like the Playdate) — crisp two-tone
+dither graphics with **8 selectable color palettes** (NIGHT, MINT, AMBER,
+BLUE, LILAC, FLAME, BONE, PAPER), picked on the SOUND page's COLORS row.
 
 | Key | Action |
 |---|---|
@@ -420,8 +421,8 @@ synth fallback, generator, transport, bank round-trip, page renders).
   *drum-machines-collection* (Roland MC-303.zip). Curated and converted by
   `tools/make_drumkit.py` — suitable for personal use; not for commercial
   redistribution.
-- **Groovebox visual identity**: green-phosphor CRT / DOS demoscene style,
-  inspired by [johangardhage/dos-bcdemos](https://github.com/johangardhage/dos-bcdemos)
-  (MIT) and the classic demo-scene look. No code from that repository is used.
+- **Groovebox visual identity**: 1-bit PlayLoop-FM style (dither, selectable
+  palettes), inspired by [PerplexOn/playloop-fm](https://github.com/PerplexOn/playloop-fm)
+  (GPL-3.0). No code from that repository is used.
 - The ROM dumps in the user's `Roland MC-303 v1.03.zip` provided the waveform
   name/tone reference tables used to tune the bass and lead presets.

@@ -236,12 +236,16 @@ int main() {
     gs.tune[GB_KICK] = -2;
     gs.level[GB_BASS] = 1.2f;
     gs.mute[GB_PERC] = true;
+    gs.palette = 3;
     assert(save_groove_bank(gs));
     GrooveState gs2;
     assert(load_groove_bank(gs2));
     assert(gs2.pats[3][GB_KICK][7].on && gs2.pats[3][GB_KICK][7].vel == 127);
     assert(gs2.sound[GB_SNARE] == 6 && gs2.tune[GB_KICK] == -2);
     assert(gs2.level[GB_BASS] > 1.1f && gs2.mute[GB_PERC]);
+    assert(gs2.palette == 3);
+    assert(std::strcmp(gb_palette_name(0), "NIGHT") == 0);
+    assert(kBit1PaletteCount == 8);
     // keypad groove mapping: KP1-8 select pattern on PATTERN page,
     // KP9/. move step cursor, +/- toggle, KP0 clear, * hold rolls.
     std::atomic<int> sel{0}, inc{0}, dec{0}, page{2}, pset{-1}, pad{-1};

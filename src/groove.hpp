@@ -17,6 +17,8 @@
 #include <vector>
 #include <sys/stat.h>
 
+#include "ui.hpp"   // kBit1PaletteCount for the palette clamp
+
 namespace acid {
 
 // ---- tracks ----
@@ -58,6 +60,7 @@ struct GrooveState {
     bool half = false;            // slot 1-8 vs 9-16
     int curTrack = GB_KICK;       // UI cursor row
     int curStep = 0;              // UI cursor column
+    int palette = 0;              // 1-bit palette index (0..7)
 
     // transport
     bool running_ = false;
@@ -520,6 +523,7 @@ inline bool save_groove_bank(const GrooveState& gs) {
                      static_cast<int>(gs.level[t] * 100.0f));
     std::fprintf(f, "M %d\n", static_cast<int>(gs.master * 100.0f));
     std::fprintf(f, "F %d\n", static_cast<int>(gs.fxSend * 100.0f));
+    std::fprintf(f, "A %d\n", gs.palette);
     std::fprintf(f, "C %d %d %d\n", gs.curPat, gs.curTrack, gs.curStep);
     if (std::fflush(f) != 0 || std::ferror(f)) { std::fclose(f); return false; }
     std::fclose(f);
@@ -569,6 +573,10 @@ inline bool load_groove_bank(GrooveState& gs) {
             if (std::sscanf(line, "F %d", &v) == 1)
                 gs.fxSend = std::clamp(static_cast<float>(v) / 100.0f,
                                        0.0f, 1.0f);
+        } else if (tag == 'A') {
+            int v;
+            if (std::sscanf(line, "A %d", &v) == 1)
+                gs.palette = std::clamp(v, 0, kBit1PaletteCount - 1);
         } else if (tag == 'C') {
             int p, t, s;
             if (std::sscanf(line, "C %d %d %d", &p, &t, &s) == 3) {

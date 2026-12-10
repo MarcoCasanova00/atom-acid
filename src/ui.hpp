@@ -22,12 +22,43 @@ namespace acid {
 struct Canvas {
     int w = 0, h = 0;
     int shade_mode = 0;   // 0 = acid amber, 1 = groove green phosphor
+    int bit1 = -1;        // >=0: 1-bit palette index (PlayLoop-style look)
     virtual ~Canvas() = default;
     virtual void clear(int shade) = 0;
     virtual void rect(int x, int y, int rw, int rh, int shade) = 0;
     virtual void flush() = 0;
     void text(int x, int y, const char* s, int shade, int scale = 1);
 };
+
+// 1-bit palettes (bg, fg) — PlayLoop FM style (Playdate-like 1-bit look
+// with selectable colour pairs). Index into kBit1Palettes.
+struct Gb1Bit {
+    std::uint32_t bg, fg;
+};
+inline const Gb1Bit kBit1Palettes[] = {
+    {0x141412u, 0xEBE8D5u}, // 0 NIGHT (Playdate cream on dark)
+    {0x041A12u, 0x78FFBEu}, // 1 MINT
+    {0x100A04u, 0xFFB040u}, // 2 AMBER
+    {0x040A1Cu, 0x78AAFFu}, // 3 BLUE
+    {0x14081Au, 0xDC96FFu}, // 4 LILAC
+    {0x180804u, 0xFF783Cu}, // 5 FLAME
+    {0x1C1812u, 0xF0E2C8u}, // 6 BONE
+    {0xECE6D6u, 0x18140Cu}, // 7 PAPER (inverted light)
+};
+inline constexpr int kBit1PaletteCount =
+    static_cast<int>(sizeof(kBit1Palettes) / sizeof(kBit1Palettes[0]));
+
+// map a shade (0..7) to a 1-bit density: 0=bg,1=25%,2=50%,3=75%,4=fg
+inline int bit1_density(int shade) {
+    switch (shade & 7) {
+    case 0: case 1: return 0;
+    case 2: return 1;
+    case 3: return 2;
+    case 4: return 3;
+    case 5: return 1;
+    default: return 4; // 6, 7 solid fg
+    }
+}
 
 // 5x7 font, only the glyphs the instrument screen needs.
 struct Glyph { char c; std::uint8_t rows[7]; };
@@ -92,6 +123,9 @@ inline const Glyph* find_glyph(char c) {
 }
 
 inline void Canvas::text(int x, int y, const char* s, int shade, int scale) {
+    // In 1-bit mode text is always solid foreground — dithering would make
+    // glyphs spotty.
+    if (bit1 >= 0) shade = shade >= 2 ? 6 : 0;
     for (const char* p = s; *p; ++p) {
         const Glyph* g = find_glyph(*p);
         if (g) {
@@ -141,6 +175,32 @@ public:
         const int x0 = std::max(0, x), y0 = std::max(0, y);
         const int x1 = std::min(w, x + rw), y1 = std::min(h, y + rh);
         if (x1 <= x0 || y1 <= y0) return;
+        if (bit1 >= 0) {
+            // 1-bit PlayLoop-style rendering: dither patterns instead of
+            // shades, from the selected palette's bg/fg pair.
+            const Gb1Bit& pal = kBit1Palettes[std::clamp(bit1, 0,
+                kBit1PaletteCount - 1)];
+            const std::uint32_t bg = 0xff000000u | pal.bg;
+            const std::uint32_t fg = 0xff000000u | pal.fg;
+            const int dens = bit1_density(shade);
+            auto dot = [&](int i, int j) {
+                switch (dens) {
+                case 1: return ((i ^ j) & 3) == 0;      // 25%
+                case 2: return ((i ^ j) & 1) != 0;      // 50%
+                case 3: return ((i ^ j) & 3) != 0;      // 75%
+                case 4: return true;
+                default: return false;
+                }
+            };
+            for (int j = y0; j < y1; ++j) {
+                std::uint32_t* row =
+                    &pixels_[static_cast<std::size_t>(j) * w + x0];
+                for (int i = x0; i < x1; ++i)
+                    row[i - x0] = dot(i, j) ? fg : bg;
+            }
+            dirty_ = true;
+            return;
+        }
         // Retro sector-panel palette: warm charcoal + multi-tone amber.
         // Mode 1 is the groovebox's green-phosphor CRT palette (distinct
         // identity from the acid box, inspired by DOS demoscene graphics).
@@ -245,6 +305,30 @@ public:
     }
     void clear(int shade) override { rect(0, 0, w, h, shade); }
     void rect(int x, int y, int rw, int rh, int shade) override {
+        if (bit1 >= 0) {
+            const Gb1Bit& pal = kBit1Palettes[std::clamp(bit1, 0,
+                kBit1PaletteCount - 1)];
+            const int dens = bit1_density(shade);
+            auto dot = [&](int i, int j) {
+                switch (dens) {
+                case 1: return ((i ^ j) & 3) == 0;
+                case 2: return ((i ^ j) & 1) != 0;
+                case 3: return ((i ^ j) & 3) != 0;
+                case 4: return true;
+                default: return false;
+                }
+            };
+            for (int j = std::max(0, y); j < std::min(h, y + rh); ++j)
+                for (int i = std::max(0, x); i < std::min(w, x + rw); ++i) {
+                    const std::size_t k = (static_cast<std::size_t>(j) * w + i) * 3;
+                    const bool on = dot(i, j);
+                    const std::uint8_t r = on ? (pal.fg >> 16) & 0xff : (pal.bg >> 16) & 0xff;
+                    const std::uint8_t g = on ? (pal.fg >> 8) & 0xff : (pal.bg >> 8) & 0xff;
+                    const std::uint8_t b = on ? pal.fg & 0xff : pal.bg & 0xff;
+                    pixels_[k] = r; pixels_[k + 1] = g; pixels_[k + 2] = b;
+                }
+            return;
+        }
         static const std::uint8_t pal_amber[8][3] = {
             {11, 8, 5}, {25, 21, 16}, {110, 78, 32}, {255, 176, 0},
             {255, 233, 192}, {51, 41, 26}, {154, 124, 58}, {69, 55, 31}

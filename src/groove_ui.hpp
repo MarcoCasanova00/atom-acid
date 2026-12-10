@@ -1,9 +1,9 @@
 // Groovebox screens for atom-acid.
-// The groovebox has its own visual identity: a green-phosphor CRT palette
-// (shade_mode 1) with DOS-demoscene style chrome gradient bars, starfields,
-// scanlines and beveled panels — deliberately distinct from the acid box's
-// flat Elektron-amber look. Visual style inspired by the classic DOS demo
-// scene (e.g. johangardhage/dos-bcdemos, MIT).
+// The groovebox has its own identity, distinct from the amber acid box: a
+// 1-bit PlayLoop-FM-style look (like the Playdate), drawn with dither
+// patterns from a selectable colour palette (NIGHT, MINT, AMBER, BLUE,
+// LILAC, FLAME, BONE, PAPER). Visual style inspired by
+// github.com/PerplexOn/playloop-fm (GPL-3.0) — no code from it is used.
 #pragma once
 
 #include "ui.hpp"
@@ -23,121 +23,81 @@ struct GrooveUIState {
     bool external = false;
     int curPat = 0;
     bool kitLoaded = true;
-    int frame = 0;        // animation frame counter (drives stars/peak trails)
-    float peak = 0.0f;    // last audio peak (0..1) for the mixer sparkline
+    int frame = 0;        // animation frame counter (unused in 1-bit, kept)
+    float peak = 0.0f;    // last audio peak for the mixer marker
 };
 
-// ---- identity helpers ----
-
-// Faint CRT scanlines over a region (every 4th row, one shade up).
-inline void gb_scanlines(Canvas& c, int x, int y, int w, int h) {
-    for (int j = y + 2; j < y + h; j += 4)
-        c.rect(x, j, w, 1, 1);
-}
-
-// Chrome bar: a horizontal gradient — dark at the bottom, bright at the top.
-inline void gb_chrome(Canvas& c, int x, int y, int w, int h) {
-    const int bands = 6;
-    const int bh = std::max(1, h / bands);
-    for (int i = 0; i < bands; ++i) {
-        const int shade = 1 + (i * 5) / bands; // 1..6 rising
-        c.rect(x, y + h - (i + 1) * bh, w, bh, shade);
-    }
-    // top highlight + bottom shadow edge
-    c.rect(x, y, w, 1, 7);
-    c.rect(x, y + h - 1, w, 1, 0);
-}
-
-// Beveled panel: dark outer border, light top/left edge.
-inline void gb_bevel(Canvas& c, int x, int y, int w, int h) {
-    c.rect(x, y, w, h, 7);
-    c.rect(x + 1, y + 1, w - 2, h - 2, 1);
-    c.rect(x + 2, y + 2, w - 4, 1, 6);
-    c.rect(x + 2, y + 2, 1, h - 4, 6);
-}
-
-// Starfield that drifts right; deterministic from frame + star index.
-// Stars are 2x2 dots in shades 2..4 on a dark background.
-inline void gb_starfield(Canvas& c, int x, int y, int w, int h, int frame) {
-    for (int i = 0; i < 36; ++i) {
-        // hash star position
-        unsigned hsh = static_cast<unsigned>(i) * 0x9E3779B9u;
-        hsh ^= hsh >> 13;
-        const int sx = x + (static_cast<int>(hsh % 997u) + frame / 2) % w;
-        const int sy = y + static_cast<int>((hsh >> 8) % static_cast<unsigned>(std::max(1, h)));
-        const int shade = 2 + (i % 3);
-        c.rect(sx, sy, 2, 2, shade);
-    }
-}
-
-// Moving sine "plasma" ribbon across the bottom of the SOUND page.
-inline void gb_plasma_ribbon(Canvas& c, int x, int y, int w, int h, int frame) {
-    for (int i = 0; i < w; i += 4) {
-        const double ang = (static_cast<double>(i) * 0.05) +
-                           (static_cast<double>(frame) * 0.02);
-        const int depth = static_cast<int>((std::sin(ang) + 1.0) * 0.5 *
-                                           static_cast<double>(h));
-        c.rect(x + i, y + h - depth, 4, depth, 3 + (i / 8) % 3);
-    }
+inline const char* gb_palette_name(int i) {
+    static const char* names[kBit1PaletteCount] = {
+        "NIGHT", "MINT", "AMBER", "BLUE", "LILAC", "FLAME", "BONE", "PAPER"};
+    return names[std::clamp(i, 0, kBit1PaletteCount - 1)];
 }
 
 inline void gb_header(Canvas& c, const char* right, int pat, int bpm) {
     const int W = c.w;
-    gb_chrome(c, 0, 0, W, 30);
-    c.rect(0, 30, W, 2, 5);
-    c.text(8, 8, "ATOM GROOVEBOX", 4, 2);
-    c.text(220, 13, right, 6, 1);
+    c.rect(0, 0, W, 26, 6);              // solid fg banner
+    c.text(8, 6, "ATOM GROOVEBOX", 0, 2);
+    c.text(220, 9, right, 0, 1);
     char buf[32];
     std::snprintf(buf, sizeof(buf), "P%02d  %dBPM", pat + 1, bpm);
-    c.text(W - 190, 11, buf, 6, 1);
+    c.text(W - 190, 9, buf, 0, 1);
+    c.rect(0, 26, W, 2, 6);
 }
 
 inline void gb_footer(Canvas& c, const char* hint) {
     const int W = c.w, H = c.h;
-    c.rect(0, H - 18, W, 2, 5);
-    c.text(8, H - 14, hint, 5, 1);
+    c.rect(0, H - 16, W, 2, 6);
+    c.text(8, H - 14, hint, 6, 1);
 }
 
-// small value bar with a "chrome" fill
+// filled 1-bit bar (solid fg, with a dim zone below a threshold)
 inline void gb_bar(Canvas& c, int x, int y, int w, int h, float v,
                    float vmax = 1.5f) {
     c.rect(x, y, w, h, 1);
     const int fill = static_cast<int>(
         std::clamp(v / vmax, 0.0f, 1.0f) * static_cast<float>(w));
-    if (fill > 0) gb_chrome(c, x, y, fill, h);
+    if (fill > 0) c.rect(x, y, fill, h, 6);
 }
 
-// ---- page 0: PATTERN (8-track × 16-step grid over a starfield) ----
+// ---- page 0: PATTERN (8-track × 16-step grid) ----
 inline void draw_gb_pattern(Canvas& c, const GrooveState& gs, const DrumKit&,
                             const GrooveUIState& ui) {
     const int W = c.w;
     gb_header(c, "PATTERN", ui.curPat, ui.bpm);
-    gb_starfield(c, 8, 40, 96, 400, ui.frame);
-    const int gx = 110, gy = 40, gw = W - 120, gh = 390;
+    const int gx = 92, gy = 42, gw = W - 102, gh = 380;
     const int rows = kGBTracks, cols = kGBSteps;
     const int rw = gh / rows, cw = gw / cols;
-    gb_bevel(c, gx - 6, gy - 6, gw + 12, gh + 12);
-    gb_scanlines(c, gx, gy, gw, gh);
+    c.rect(gx - 4, gy - 4, gw + 8, gh + 8, 6); // outer frame
+    c.rect(gx - 3, gy - 3, gw + 6, gh + 6, 0); // hollow interior
     for (int t = 0; t < rows; ++t) {
         const int y = gy + t * rw;
         const bool drumRow = t < kGBDrums;
-        c.text(12, y + rw / 2 - 4, gb_track_name(t), t == ui.selRow ? 6 : 3, 1);
+        c.text(10, y + rw / 2 - 4, gb_track_name(t), t == ui.selRow ? 6 : 5, 1);
         for (int s = 0; s < cols; ++s) {
             const int x = gx + s * cw;
             const GrooveState::Step& st = gs.pats[ui.curPat][t][s];
             const bool sel = t == ui.selRow && s == ui.selCol;
-            const float level = gs.level[t] * (gs.mute[t] ? 0.0f : 1.0f);
-            if (sel) c.rect(x - 2, y - 2, cw + 4, rw + 4, 6);
             if (st.on) {
-                const int shade = gs.mute[t] ? 2 :
-                    (st.vel >= 110 ? 6 : (st.vel >= 80 ? 4 : 3));
+                // velocity = density: high solid, mid 75%, low 50%
+                int shade = 6;
+                if (gs.mute[t]) shade = 2;
+                else if (st.vel < 80) shade = 3;
+                else if (st.vel < 110) shade = 4;
                 c.rect(x, y, cw - 2, rw - 2, shade);
             } else {
-                c.rect(x, y, cw - 2, rw - 2, t == ui.selRow ? 2 : 1);
+                c.rect(x, y, cw - 2, rw - 2, 1);
             }
-            if (drumRow) {
-                const int lw = std::max(1, static_cast<int>(cw * level * 0.6f));
-                c.rect(x + 2, y + rw - 5, lw, 3, 4);
+            if (sel) {
+                // selected: invert — solid fg block with a bg notch
+                c.rect(x - 2, y - 2, cw + 4, rw + 4, 6);
+                c.rect(x, y, cw - 2, rw - 2, 0);
+                if (st.on)
+                    c.rect(x + cw / 2 - 2, y + rw / 2 - 2, 4, 4, 6);
+            }
+            if (drumRow && !sel) {
+                const int lw = std::max(1, static_cast<int>(cw * gs.level[t] * 0.5f));
+                if (lw > 0 && gs.level[t] > 0.01f)
+                    c.rect(x + 1, y + rw - 4, std::min(lw, cw - 4), 2, 4);
             }
         }
     }
@@ -149,13 +109,16 @@ inline void draw_gb_track(Canvas& c, const GrooveState& gs, const DrumKit& kit,
                           const GrooveUIState& ui) {
     gb_header(c, "TRACK", ui.curPat, ui.bpm);
     const int y0 = 52, rh = 46;
-    gb_scanlines(c, 20, y0, 760, rh * 8 - 4);
     for (int t = 0; t < kGBTracks; ++t) {
         const int y = y0 + t * rh;
         const bool sel = t == ui.selRow;
-        if (sel) gb_bevel(c, 20, y, 760, rh - 6);
-        else c.rect(20, y, 760, rh - 6, 1);
-        c.text(34, y + 10, gb_track_name(t), sel ? 4 : 3, 2);
+        if (sel) {
+            c.rect(20, y, 760, rh - 6, 6);
+            c.text(34, y + 10, gb_track_name(t), 0, 2);
+        } else {
+            c.rect(20, y, 760, rh - 6, 1);
+            c.text(34, y + 10, gb_track_name(t), 6, 2);
+        }
         char b[64];
         if (t < kGBDrums) {
             std::snprintf(b, sizeof(b), "%s  TUN %+d", kit.sound_name(gs.sound[t]),
@@ -163,14 +126,14 @@ inline void draw_gb_track(Canvas& c, const GrooveState& gs, const DrumKit& kit,
         } else {
             std::snprintf(b, sizeof(b), "%s", gb_program_name(t, gs.sound[t]));
         }
-        c.text(170, y + 13, b, sel ? 6 : 4, 2);
+        c.text(170, y + 13, b, sel ? 0 : 5, 2);
         gb_bar(c, 470, y + 14, 220, 16, gs.level[t]);
         if (gs.mute[t]) c.text(700, y + 10, "MUTE", 3, 2);
     }
     gb_footer(c, "KP1-8 TRACK   +/- SOUND   0 MUTE   UP/DOWN MOVE");
 }
 
-// ---- page 2: SOUND (per-sound parameters + plasma ribbon) ----
+// ---- page 2: SOUND (per-sound parameters + COLORS palette row) ----
 inline void draw_gb_sound(Canvas& c, const GrooveState& gs, const DrumKit& kit,
                           const GrooveUIState& ui) {
     const int W = c.w;
@@ -178,10 +141,10 @@ inline void draw_gb_sound(Canvas& c, const GrooveState& gs, const DrumKit& kit,
     std::snprintf(buf, sizeof(buf), "SOUND  [%s]", gb_track_name(ui.selRow));
     gb_header(c, buf, ui.curPat, ui.bpm);
     const bool drum = ui.selRow < kGBDrums;
-    const int nrows = drum ? 3 : 5;
-    const int y0 = 58, rh = 62;
+    const int nrows = (drum ? 3 : 5) + 1; // + COLORS row
+    const int y0 = 52, rh = 62;
     struct Row { const char* label; float v; float vmax; int iv; };
-    Row rows[5];
+    Row rows[6];
     if (drum) {
         rows[0] = {"SOUND", 0, 0, gs.sound[ui.selRow]};
         rows[1] = {"TUNE", static_cast<float>(gs.tune[ui.selRow] + 24), 48,
@@ -194,33 +157,39 @@ inline void draw_gb_sound(Canvas& c, const GrooveState& gs, const DrumKit& kit,
         rows[3] = {"DECAY", 0.5f, 1.0f, 0};
         rows[4] = {"LEVEL", gs.level[ui.selRow], 1.5f, 0};
     }
+    rows[nrows - 1] = {"COLORS", 0, 0, gs.palette};
     for (int r = 0; r < nrows; ++r) {
         const int y = y0 + r * rh;
         const bool sel = r == ui.selRow;
-        if (sel) gb_bevel(c, 40, y, W - 80, rh - 10);
-        else c.rect(40, y, W - 80, rh - 10, 1);
-        c.text(56, y + 12, rows[r].label, sel ? 4 : 3, 2);
+        if (sel) {
+            c.rect(40, y, W - 80, rh - 10, 6);
+            c.text(56, y + 12, rows[r].label, 0, 2);
+        } else {
+            c.rect(40, y, W - 80, rh - 10, 1);
+            c.text(56, y + 12, rows[r].label, 6, 2);
+        }
         if (r == 0) {
             const char* nm = drum ? kit.sound_name(rows[r].iv)
                                   : gb_program_name(ui.selRow, rows[r].iv);
-            c.text(300, y + 16, nm, 6, 2);
+            c.text(300, y + 16, nm, sel ? 0 : 5, 2);
         } else if (drum && r == 1) {
             std::snprintf(buf, sizeof(buf), "%+d", rows[r].iv - 24);
-            c.text(300, y + 16, buf, 6, 2);
+            c.text(300, y + 16, buf, sel ? 0 : 5, 2);
+        } else if (r == nrows - 1) {
+            c.text(300, y + 16, gb_palette_name(rows[r].iv), sel ? 0 : 5, 2);
         } else {
             gb_bar(c, 300, y + 18, 300, 20, rows[r].v, rows[r].vmax);
         }
     }
-    gb_plasma_ribbon(c, 40, 392, W - 80, 34, ui.frame);
     gb_footer(c, "KP1-8 TRACK   UP/DOWN ROW   +/- VALUE   0 RESET");
 }
 
-// ---- page 3: MIXER (faders with peak-trail sparkline) ----
+// ---- page 3: MIXER (1-bit faders) ----
 inline void draw_gb_mixer(Canvas& c, const GrooveState& gs, const DrumKit&,
                           const GrooveUIState& ui) {
     gb_header(c, "MIXER", ui.curPat, ui.bpm);
     const int cols = kGBTracks + 2; // tracks + MASTER + FX
-    const int y0 = 74, fh = 300;
+    const int y0 = 70, fh = 300;
     const int cw = 68, gap = 8;
     const int x0 = 30;
     for (int col = 0; col < cols; ++col) {
@@ -230,28 +199,28 @@ inline void draw_gb_mixer(Canvas& c, const GrooveState& gs, const DrumKit&,
         const float v = master ? gs.master : (fx ? gs.fxSend : gs.level[col]);
         const float vmax = master ? 1.5f : (fx ? 1.0f : 1.5f);
         const bool sel = col == ui.selCol;
-        if (sel) gb_bevel(c, x - 3, y0 - 22, cw + 6, fh + 52);
-        gb_scanlines(c, x, y0, cw, fh);
+        if (sel) c.rect(x - 3, y0 - 22, cw + 6, fh + 52, 6);
+        c.rect(x, y0, cw, fh, 1);
         const int fill = static_cast<int>(fh * std::clamp(v / vmax, 0.0f, 1.0f));
-        if (fill > 0) gb_chrome(c, x, y0 + fh - fill, cw, fill);
+        if (fill > 0) c.rect(x, y0 + fh - fill, cw, fill, 6);
         const char* nm = master ? "MASTER" : (fx ? "FX" : gb_track_name(col));
-        c.text(x + 6, y0 + fh + 6, nm, 4, 1);
-        // peak trail: a bright marker at the last audio peak (mixer only)
+        c.text(x + 6, y0 + fh + 6, nm, sel ? 0 : 5, 1);
         if (!master && !fx && ui.peak > 0.01f) {
             const int py = y0 + fh - static_cast<int>(
                 fh * std::clamp(ui.peak * v / vmax, 0.0f, 1.0f));
-            c.rect(x, py, cw, 2, 6);
+            c.rect(x, py, cw, 2, 0); // notch on the fader = peak
         }
         char b[16];
         std::snprintf(b, sizeof(b), "%d", static_cast<int>(v * 100.0f));
-        c.text(x + 6, y0 - 16, b, sel ? 6 : 4, 1);
+        c.text(x + 6, y0 - 16, b, sel ? 0 : 5, 1);
     }
     gb_footer(c, "KP1-8 TRACK   LEFT/RIGHT COL   +/- LEVEL   0 RESET   ENTER PLAY");
 }
 
 inline void draw_groove_screen(Canvas& c, const GrooveState& gs,
                                const DrumKit& kit, const GrooveUIState& ui) {
-    c.shade_mode = 1; // green phosphor CRT identity for the groovebox
+    c.shade_mode = 0;   // acid palette is irrelevant here
+    c.bit1 = std::clamp(gs.palette, 0, kBit1PaletteCount - 1);
     c.clear(0);
     switch (ui.page) {
     case 0: draw_gb_pattern(c, gs, kit, ui); break;
