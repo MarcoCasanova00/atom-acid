@@ -16,7 +16,7 @@ TARGET = atom-acid-sim
 endif
 
 SRC = src/main.cpp
-HDR = src/dsp.hpp src/sequencer.hpp src/ui.hpp src/midi.hpp src/generator.hpp src/input.hpp src/mode.hpp
+HDR = src/dsp.hpp src/sequencer.hpp src/ui.hpp src/midi.hpp src/generator.hpp src/input.hpp src/mode.hpp src/groove.hpp src/groove_ui.hpp
 BIN = build/$(TARGET)
 SIM = build/atom-acid-sim
 
@@ -32,6 +32,7 @@ test:
 	@mkdir -p build
 	./$(SIM) 4 build/test.wav build/screen.ppm
 	@test -s build/test.wav && test -s build/screen.ppm
+
 
 clean:
 	rm -rf build

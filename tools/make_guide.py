@@ -85,10 +85,14 @@ def render_screens(workdir):
     subprocess.run(["/tmp/render_screens",
                     os.path.join(workdir, "param.ppm"),
                     os.path.join(workdir, "step.ppm"),
-                    os.path.join(workdir, "clock.ppm")], check=True)
+                    os.path.join(workdir, "clock.ppm"),
+                    os.path.join(workdir, "gb0.ppm"),
+                    os.path.join(workdir, "gb1.ppm"),
+                    os.path.join(workdir, "gb2.ppm"),
+                    os.path.join(workdir, "gb3.ppm")], check=True)
     from PIL import Image
     out = []
-    for name in ("param", "step", "clock"):
+    for name in ("param", "step", "clock", "gb0", "gb1", "gb2", "gb3"):
         src = os.path.join(workdir, name + ".ppm")
         dst = os.path.join(workdir, name + ".png")
         Image.open(src).convert("RGB").save(dst)
@@ -199,6 +203,48 @@ def build(workdir):
                    "`ATOM_UPDATE_BRANCH`. RECORDER records WAV takes from the capture "
                    "device (arecord) to `~/recordings/` or SD with unique names, "
                    "low-disk stop, no-input warning, and empty-take discard."))
+
+    story.append(P("9. The groovebox (MC-303 style)", "h1"))
+    story.append(P("The boot menu's GROOVEBOX entry starts a second instrument: a "
+                   "16-step, 8-track pattern machine (KICK SNARE CLAP CHAT OHAT PERC "
+                   "BASS LEAD) with the authentic MC-303 drum kit (real ROM samples, "
+                   "shipped as data/drumkit.bin) and two synth voices from the same "
+                   "engine. It has its own visual identity — a green-phosphor CRT "
+                   "look with chrome bars, starfields and scanlines, inspired by the "
+                   "DOS demoscene — so the two boxes are instantly distinguishable."))
+    story.append(P("Keypad", "h2"))
+    story.append(kv_table([
+        ("KP1–8", "PATTERN: select pattern 1–8 · TRACK/SOUND/MIXER: select track."),
+        ("+/ −", "PATTERN: toggle the step under the cursor · TRACK: cycle the sound · SOUND/MIXER: adjust the value."),
+        ("0", "PATTERN: clear step · TRACK: mute · SOUND/MIXER: reset the value."),
+        ("* (hold)", "Roll a fresh pattern into the current slot (tap is safe)."),
+        ("/", "Regenerate the whole 32-pattern bank."),
+        ("Left/Right", "Step cursor (PATTERN) or mixer column (MIXER)."),
+        ("Up/Down", "Track cursor (PATTERN/TRACK) or parameter row (SOUND)."),
+        ("Enter / NumLock", "Start/stop · cycle the four pages."),
+        ("Ctrl+C/V/X", "Bank previous/next and slot half flip (as in ACID mode)."),
+    ]))
+    story.append(P("Pages", "h2"))
+    story.append(kv_table([
+        ("PATTERN", "8×16 grid over a starfield; velocity = brightness; level tick under each drum."),
+        ("TRACK", "Per-track sound choice (34 kit sounds / 4 bass + 4 lead programs), tune, mute."),
+        ("SOUND", "Sound/level rows plus a moving plasma ribbon."),
+        ("MIXER", "Chrome faders per track + master + FX send, with peak markers."),
+    ]))
+    story.append(Spacer(1, 3 * mm))
+    for img, cap in ((shots[3], "PATTERN page: the 8×16 grid."),
+                     (shots[4], "TRACK page: instrument per track."),
+                     (shots[5], "SOUND page: per-sound rows."),
+                     (shots[6], "MIXER page: chrome faders.")):
+        story.append(Image(img, width=120 * mm, height=72 * mm))
+        story.append(P(cap, "note"))
+    story.append(P("Patterns are stored in `patterns-gb.dat` (override "
+                   "`ATOM_GROOVE_BANK`); the drum kit loads from "
+                   "`/usr/share/atom-acid/drumkit.bin` (override `ATOM_DRUMKIT`). "
+                   "If the kit is missing the groovebox synthesizes a fallback kit, "
+                   "so it always boots. Live MIDI notes play the LEAD voice on top "
+                   "of the running pattern; an external FM-1 clock drives the "
+                   "transport exactly as in ACID mode."))
 
     story.append(P("9. MIDI CC (DAW / FM-1 control)", "h1"))
     story.append(kv_table([

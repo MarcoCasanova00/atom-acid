@@ -21,6 +21,7 @@ namespace acid {
 
 struct Canvas {
     int w = 0, h = 0;
+    int shade_mode = 0;   // 0 = acid amber, 1 = groove green phosphor
     virtual ~Canvas() = default;
     virtual void clear(int shade) = 0;
     virtual void rect(int x, int y, int rw, int rh, int shade) = 0;
@@ -141,11 +142,18 @@ public:
         const int x1 = std::min(w, x + rw), y1 = std::min(h, y + rh);
         if (x1 <= x0 || y1 <= y0) return;
         // Retro sector-panel palette: warm charcoal + multi-tone amber.
-        static const std::uint32_t palette[8] = {
+        // Mode 1 is the groovebox's green-phosphor CRT palette (distinct
+        // identity from the acid box, inspired by DOS demoscene graphics).
+        static const std::uint32_t pal_amber[8] = {
             0x0B0805u, 0x191510u, 0x6E4E20u, 0xFFB000u, 0xFFE9C0u,
             0x33291Au, 0x9A7C3Au, 0x45371Fu
         };
-        const std::uint32_t color = 0xff000000u | palette[shade & 7];
+        static const std::uint32_t pal_green[8] = {
+            0x020A04u, 0x0A1F0Eu, 0x1E4A26u, 0x46E05Au, 0xBCF8C6u,
+            0x14331Au, 0x2F7A3Cu, 0x0F2615u
+        };
+        const std::uint32_t* pal = shade_mode == 1 ? pal_green : pal_amber;
+        const std::uint32_t color = 0xff000000u | pal[shade & 7];
         for (int j = y0; j < y1; ++j)
             std::fill(pixels_.begin() + static_cast<std::size_t>(j) * w + x0,
                       pixels_.begin() + static_cast<std::size_t>(j) * w + x1, color);
@@ -237,11 +245,15 @@ public:
     }
     void clear(int shade) override { rect(0, 0, w, h, shade); }
     void rect(int x, int y, int rw, int rh, int shade) override {
-        static const std::uint8_t palette[8][3] = {
+        static const std::uint8_t pal_amber[8][3] = {
             {11, 8, 5}, {25, 21, 16}, {110, 78, 32}, {255, 176, 0},
             {255, 233, 192}, {51, 41, 26}, {154, 124, 58}, {69, 55, 31}
         };
-        const auto& c = palette[shade & 7];
+        static const std::uint8_t pal_green[8][3] = {
+            {2, 10, 4}, {10, 31, 14}, {30, 74, 38}, {70, 224, 90},
+            {188, 248, 198}, {20, 51, 26}, {47, 122, 60}, {15, 38, 21}
+        };
+        const auto& c = shade_mode == 1 ? pal_green[shade & 7] : pal_amber[shade & 7];
         for (int j = y; j < y + rh; ++j) {
             if (j < 0 || j >= h) continue;
             for (int i = x; i < x + rw; ++i) {

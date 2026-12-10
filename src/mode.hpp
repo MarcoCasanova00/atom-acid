@@ -55,7 +55,7 @@ private:
     int fd_ = -1;
 };
 
-enum class ModeChoice { Acid = 0, Recorder = 1, Import = 2, Update = 3 };
+enum class ModeChoice { Acid = 0, Recorder = 1, Import = 2, Update = 3, Groove = 4 };
 enum class SaveChoice { Disk = 0, Sd = 1 };
 
 struct KeyEvent { int code = 0; int value = 0; };
@@ -131,16 +131,16 @@ inline void draw_mode_menu(Canvas& c, int sel, int update_state = 0) {
 
     c.text(120, 66, "CHOOSE MODE:", 4, 3);
 
-    const char* opts[4] = {"RECORDER", "ACID BOX", "IMPORT MIDI", "UPDATE"};
-    for (int i = 0; i < 4; ++i) {
+    const char* opts[5] = {"RECORDER", "ACID BOX", "GROOVEBOX", "IMPORT MIDI", "UPDATE"};
+    for (int i = 0; i < 5; ++i) {
         const bool on = (i == sel);
-        const bool disabled = (i == 3 && update_state != 3);
-        const int y = 140 + i * 66;
-        c.rect(120, y - 10, 420, 52, on ? 3 : 1);
-        draw_ring_seg(c, 150, y + 16, 10, 16, 0, 360, on ? 4 : 5);
-        if (on) draw_disc(c, 150, y + 16, 7, 0);
+        const bool disabled = (i == 4 && update_state != 3);
+        const int y = 128 + i * 62;
+        c.rect(120, y - 10, 420, 50, on ? 3 : 1);
+        draw_ring_seg(c, 150, y + 15, 10, 16, 0, 360, on ? 4 : 5);
+        if (on) draw_disc(c, 150, y + 15, 7, 0);
         c.text(190, y + 4, opts[i], disabled ? 2 : (on ? 0 : 4), 3);
-        if (i == 3) {
+        if (i == 4) {
             const char* state = update_state == 0 ? "CHECKING..." :
                                 (update_state == 1 ? "OFFLINE" :
                                 (update_state == 2 ? "UP TO DATE" : "AVAILABLE"));
@@ -149,7 +149,7 @@ inline void draw_mode_menu(Canvas& c, int sel, int update_state = 0) {
     }
 
     c.rect(0, H - 16, W, 2, 5);
-    c.text(8, H - 14, "UP/DOWN SELECT   ENTER CONFIRM   A=ACID R=REC I=IMPORT   (AUTO: ACID BOX)", 3, 1);
+    c.text(8, H - 14, "UP/DOWN SELECT   ENTER CONFIRM   A=ACID G=GROOVE R=REC I=IMPORT   (AUTO: ACID BOX)", 3, 1);
 }
 
 // Import screen: SCANNING -> IMPORTING -> DONE. The caller feeds it the folder
@@ -590,7 +590,8 @@ inline void draw_menu_screen_fb(ModeChoice& out_mode, SaveChoice& out_save,
 
     for (;;) {
         // --- mode select ---
-        int sel = 1; // 0=RECORDER, 1=ACID BOX (default), 2=IMPORT MIDI, 3=UPDATE
+        int sel = 1; // 0=RECORDER, 1=ACID BOX (default), 2=GROOVEBOX,
+                     // 3=IMPORT MIDI, 4=UPDATE
         auto start = std::chrono::steady_clock::now();
         bool confirmed = false;
         while (!confirmed) {
@@ -606,15 +607,16 @@ inline void draw_menu_screen_fb(ModeChoice& out_mode, SaveChoice& out_save,
             KeyEvent ev;
             if (kr.poll(ev, 100) && ev.value == 1) { // presses only, no autorepeat
                 if (ev.code == KEY_UP || ev.code == KEY_KP8 || ev.code == KEY_LEFT || ev.code == KEY_K)
-                    sel = (sel + 3) % 4;
+                    sel = (sel + 4) % 5;
                 else if (ev.code == KEY_DOWN || ev.code == KEY_KP2 || ev.code == KEY_RIGHT || ev.code == KEY_J)
-                    sel = (sel + 1) % 4;
+                    sel = (sel + 1) % 5;
                 else if (ev.code == KEY_ENTER || ev.code == KEY_KPENTER || ev.code == KEY_SPACE)
                     confirmed = true;
                 else if (ev.code == KEY_A) { sel = 1; confirmed = true; }
                 else if (ev.code == KEY_R) { sel = 0; confirmed = true; }
-                else if (ev.code == KEY_I) { sel = 2; confirmed = true; }
-                else if (ev.code == KEY_U) { sel = 3; confirmed = true; }
+                else if (ev.code == KEY_G) { sel = 2; confirmed = true; }
+                else if (ev.code == KEY_I) { sel = 3; confirmed = true; }
+                else if (ev.code == KEY_U) { sel = 4; confirmed = true; }
                 start = std::chrono::steady_clock::now();
             }
             auto now = std::chrono::steady_clock::now();
@@ -625,11 +627,16 @@ inline void draw_menu_screen_fb(ModeChoice& out_mode, SaveChoice& out_save,
 
         if (sel == 1) { chose_acid = true; return; }
         if (sel == 2) {
-            out_mode = ModeChoice::Import;
+            out_mode = ModeChoice::Groove;
             chose_acid = false;
             return;
         }
         if (sel == 3) {
+            out_mode = ModeChoice::Import;
+            chose_acid = false;
+            return;
+        }
+        if (sel == 4) {
             if (!update_state || update_state->load() != 3) continue; // greyed: ignore
             // Update mode: one git pull, then back to the menu. No background
             // polling; a reboot is needed to run the new code.

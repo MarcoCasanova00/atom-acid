@@ -61,7 +61,102 @@ struct KeypadTarget {
     std::atomic<bool>* cmd_sli = nullptr;
     std::atomic<bool>* cmd_rst = nullptr;
     std::atomic<int>* rev_depth = nullptr;   // 00 key: cycle reverb depth
+    std::atomic<bool>* groove = nullptr;     // set: groovebox key mapping active
 };
+
+inline void keypad_groove_key(KeypadTarget& t, bool ctrl_held,
+                              std::uint16_t code, int page, int value) {
+    // LK22 top-row + bank shortcuts are identical in both instruments.
+    if (ctrl_held) {
+        if (code == KEY_C && t.bank_delta) { t.bank_delta->fetch_add(-1); return; }
+        if (code == KEY_V && t.bank_delta) { t.bank_delta->fetch_add(1); return; }
+        if (code == KEY_X && t.half_toggle) { t.half_toggle->store(true); return; }
+    }
+    switch (code) {
+    case KEY_KP1: case KEY_KP2: case KEY_KP3:
+    case KEY_KP4: case KEY_KP5: case KEY_KP6:
+    case KEY_KP7: case KEY_KP8: {
+        static constexpr std::uint16_t digits[8] = {
+            KEY_KP1, KEY_KP2, KEY_KP3, KEY_KP4,
+            KEY_KP5, KEY_KP6, KEY_KP7, KEY_KP8
+        };
+        for (int i = 0; i < 8; ++i)
+            if (code == digits[i]) { if (t.pat_set) t.pat_set->store(i); break; }
+        break;
+    }
+    case KEY_KP9: case KEY_KPDOT: {
+        const int dir = (code == KEY_KP9) ? 1 : -1;
+        if (page == 0) {
+            if (t.sel_pad) t.sel_pad->store((t.sel_pad->load() + dir + 16) % 16);
+        } else if (page == 3) {
+            if (t.selected) t.selected->store((t.selected->load() + dir + 10) % 10);
+        } else if (t.selected) {
+            t.selected->store((t.selected->load() + dir + 8) % 8);
+        }
+        break;
+    }
+    case KEY_LEFT: case KEY_RIGHT: {
+        const int dir = (code == KEY_RIGHT) ? 1 : -1;
+        if (page == 0) {
+            if (t.sel_pad) t.sel_pad->store((t.sel_pad->load() + dir + 16) % 16);
+        } else if (page == 3) {
+            if (t.selected) t.selected->store((t.selected->load() + dir + 10) % 10);
+        } else if (t.selected) {
+            t.selected->store((t.selected->load() + dir + 8) % 8);
+        }
+        break;
+    }
+    case KEY_UP: case KEY_DOWN: {
+        const int dir = (code == KEY_UP) ? 1 : -1;
+        if (page == 0) {
+            if (t.selected) t.selected->store((t.selected->load() + dir + 8) % 8);
+        } else if (page == 2) {
+            // row cursor: clamped by the handler (3 or 5 rows)
+            if (t.selected) t.selected->store(std::max(0, t.selected->load() + dir));
+        } else if (t.selected) {
+            t.selected->store((t.selected->load() + dir + 8) % 8);
+        }
+        break;
+    }
+    case KEY_KPPLUS:  if (t.inc) t.inc->fetch_add(value); break;
+    case KEY_KPMINUS: if (t.dec) t.dec->fetch_add(value); break;
+    case KEY_KP0:
+        if (t.cmd_rst) t.cmd_rst->store(true); // clear (PAT) / mute (TRACK) / reset
+        break;
+    case KEY_KPASTERISK:
+        if (page == 0 && value == 2 && t.gen_roll) {
+            static auto last_roll = std::chrono::steady_clock::time_point{};
+            static bool first = true;
+            const auto now = std::chrono::steady_clock::now();
+            if (first || now - last_roll > std::chrono::milliseconds(400)) {
+                t.gen_roll->store(true);
+                last_roll = now;
+                first = false;
+            }
+        }
+        break;
+    case KEY_KPSLASH:
+        if (t.gen_song) t.gen_song->store(true);
+        break;
+    case KEY_KPENTER: case KEY_SPACE: case KEY_ENTER:
+        if (t.play) t.play->store(!t.play->load());
+        break;
+    case KEY_NUMLOCK: case KEY_TAB:
+        if (t.page) t.page->store((t.page->load() + 1) % 4);
+        break;
+    case KEY_BACKSPACE:
+        if (t.panic) t.panic->store(true);
+        break;
+    case KEY_PAGEUP: case KEY_LEFTBRACE:
+        if (t.pat_delta) t.pat_delta->fetch_add(-1);
+        break;
+    case KEY_PAGEDOWN: case KEY_RIGHTBRACE:
+        if (t.pat_delta) t.pat_delta->fetch_add(1);
+        break;
+    default:
+        break;
+    }
+}
 
 inline void keypad_key(KeypadTarget& t, std::uint16_t code, int value) {
     // Track the Ctrl modifier on BOTH press and release. The LK22's top row
@@ -75,6 +170,11 @@ inline void keypad_key(KeypadTarget& t, std::uint16_t code, int value) {
     if (value <= 0) return; // ignore other key releases; value 2 = autorepeat
 
     const int page = t.page ? t.page->load() & 3 : 0;
+
+    if (t.groove && t.groove->load()) {
+        keypad_groove_key(t, ctrl_held, code, page, value);
+        return;
+    }
 
     // The LK22's top-row Copy/Cut/Paste keys emit standard Ctrl+C / Ctrl+X /
     // Ctrl+V combos (not the special COPY/CUT/PASTE scancodes).

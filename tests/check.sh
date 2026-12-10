@@ -183,4 +183,107 @@ CPP
 /tmp/atom-acid-bank-regress
 rm -rf /tmp/atom-acid-bank-test
 
+echo "== groovebox engine regressions"
+g++ -O2 -std=c++17 -I src -x c++ -o /tmp/atom-acid-groove-regress - <<'CPP'
+#include "groove.hpp"
+#include "input.hpp"
+#include "ui.hpp"
+#include "groove_ui.hpp"
+#include <cassert>
+#include <cstdio>
+using namespace acid;
+int main() {
+    // drum kit load + playback
+    DrumKit kit;
+    assert(kit.load("data/drumkit.bin") && kit.sound_count() == 34);
+    kit.set_rate(48000);
+    float peak = 0.0f;
+    for (int i = 0; i < 48000; ++i) {
+        if (i == 0) kit.trigger(GB_KICK, 0, 0, 1.0f);
+        if (i == 1000) kit.trigger(GB_SNARE, 6, 0, 1.0f);
+        if (i == 2000) kit.trigger(GB_CHAT, 16, 0, 0.8f);
+        peak = std::max(peak, std::abs(kit.next()));
+    }
+    assert(peak > 0.1f);
+    // synth fallback when the kit is missing
+    DrumKit sk;
+    assert(!sk.load("/nonexistent"));
+    sk.set_rate(44100);
+    float speak = 0.0f;
+    for (int i = 0; i < 44100; ++i) {
+        if (i == 0) sk.trigger(GB_KICK, -1, 0, 1.0f);
+        speak = std::max(speak, std::abs(sk.next()));
+    }
+    assert(speak > 0.01f);
+    // generator fills every pattern
+    GrooveState gs;
+    populate_groove_bank(gs, 12345);
+    int ons = 0;
+    for (int p = 0; p < 32; ++p)
+        for (int t = 0; t < 8; ++t)
+            for (int s = 0; s < 16; ++s)
+                if (gs.pats[p][t][s].on) ++ons;
+    assert(ons > 1000);
+    // transport: 24 PPQN, 4 quarters = 16 steps
+    int fired = 0;
+    gs.start();
+    for (int i = 0; i < 96; ++i)
+        if (gs.clock(24, [&](int) { ++fired; })) { }
+    assert(fired == 16);
+    // bank save/load round-trip
+    gs.pats[3][GB_KICK][7] = {true, 127, 36};
+    gs.sound[GB_SNARE] = 6;
+    gs.tune[GB_KICK] = -2;
+    gs.level[GB_BASS] = 1.2f;
+    gs.mute[GB_PERC] = true;
+    assert(save_groove_bank(gs));
+    GrooveState gs2;
+    assert(load_groove_bank(gs2));
+    assert(gs2.pats[3][GB_KICK][7].on && gs2.pats[3][GB_KICK][7].vel == 127);
+    assert(gs2.sound[GB_SNARE] == 6 && gs2.tune[GB_KICK] == -2);
+    assert(gs2.level[GB_BASS] > 1.1f && gs2.mute[GB_PERC]);
+    // keypad groove mapping: KP1-8 select pattern on PATTERN page,
+    // KP9/. move step cursor, +/- toggle, KP0 clear, * hold rolls.
+    std::atomic<int> sel{0}, inc{0}, dec{0}, page{2}, pset{-1}, pad{-1};
+    std::atomic<bool> play{true}, gro{false}, gso{false}, rst{false};
+    std::atomic<float> bpm{130.0f};
+    std::atomic<bool> groove{true};
+    std::atomic<int> patd{0}, bd{0};
+    std::atomic<bool> half{false}, panic{false}, acc{false}, sli{false};
+    std::atomic<int> rev{1}, cm{0}, ppqn{24}, sc{16};
+    KeypadTarget t{&sel, &play, &inc, &dec, &page, &pad, &pset, &sc,
+                   &gro, &gso, &bpm, &patd, &bd, &half,
+                   &panic, &cm, &ppqn, &acc, &sli, &rst, &rev, &groove};
+    page.store(0);
+    pad.store(0);
+    keypad_key(t, KEY_KP1, 1); assert(pset.load() == 0);
+    keypad_key(t, KEY_KP9, 1); assert(pad.load() == 1);
+    keypad_key(t, KEY_KPDOT, 1); assert(pad.load() == 0);
+    keypad_key(t, KEY_KPPLUS, 1); assert(inc.load() == 1);
+    keypad_key(t, KEY_KP0, 1); assert(rst.load());
+    keypad_key(t, KEY_KPASTERISK, 1); assert(!gro.load()); // tap safe
+    keypad_key(t, KEY_KPASTERISK, 2); assert(gro.load());  // hold rolls
+    keypad_key(t, KEY_KPSLASH, 1); assert(gso.load());
+    keypad_key(t, KEY_KPENTER, 1); assert(!play.load());
+    // track page: KP1-8 selects the track, +/- cycles sound
+    gro.store(false); gso.store(false); play.store(true);
+    page.store(1);
+    keypad_key(t, KEY_KP3, 1); assert(pset.load() == 2);
+    keypad_key(t, KEY_KPPLUS, 1); assert(inc.load() == 2);
+    keypad_key(t, KEY_KP0, 1); assert(rst.load());
+    // UI renders all four pages to a PPM without crashing
+    PpmCanvas cv(800, 480);
+    GrooveUIState ui;
+    for (int p = 0; p < 4; ++p) {
+        ui.page = p;
+        draw_groove_screen(cv, gs, kit, ui);
+    }
+    assert(cv.save("/tmp/atom-acid-groove-screen.ppm"));
+    std::puts("groovebox engine ok");
+    return 0;
+}
+CPP
+ATOM_GROOVE_BANK=/tmp/atom-acid-groove-regress.dat /tmp/atom-acid-groove-regress
+rm -f /tmp/atom-acid-groove-regress.dat /tmp/atom-acid-groove-screen.ppm
+
 echo "ALL CHECKS PASSED"

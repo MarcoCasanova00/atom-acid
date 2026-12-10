@@ -16,6 +16,15 @@ echo "== installing binary"
 install -d /usr/local/bin
 install -m 0755 build/atom-acid /usr/local/bin/atom-acid
 
+echo "== installing MC-303 drum kit (groovebox)"
+install -d /usr/share/atom-acid
+if [ -f data/drumkit.bin ]; then
+    install -m 0644 data/drumkit.bin /usr/share/atom-acid/drumkit.bin
+    echo "   drumkit.bin -> /usr/share/atom-acid/"
+else
+    echo "   warning: data/drumkit.bin missing; groovebox uses the synthesized kit" >&2
+fi
+
 echo "== seeding MIDI patterns (only if folder is empty)"
 LIVE_MIDI=""
 if [ -n "${HOME:-}" ]; then

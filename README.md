@@ -26,6 +26,7 @@ into the instrument, draws to the framebuffer, and plays a long-tailed,
 | **Keypad** | Full control from a USB numpad (LK22) — banks, slots, knobs, pages |
 | **Live performance** | Switch banks/slots live; octave transpose; reverb depth |
 | **Synth voice** | 303-style saw/square/triangle + sub-octave, 4-pole ladder filter, analog drift, drive, siren LFO, echo + reverb |
+| **Groovebox** | Second instrument from the boot menu: 16-step × 8-track MC-303-style machine (KICK…LEAD) with the **authentic MC-303 drum kit**, 4 bass + 4 lead programs, its own bank and its own green-CRT visual identity |
 
 ---
 
@@ -195,6 +196,38 @@ by accident); `/` generates the 5-part arc.
 
 ---
 
+## The groovebox (MC-303 style)
+
+The boot menu's **GROOVEBOX** entry starts a second instrument: a 16-step,
+8-track pattern machine — **KICK SNARE CLAP CHAT OHAT PERC BASS LEAD** — with
+the **authentic MC-303 drum kit** (34 real ROM samples, shipped as
+`data/drumkit.bin`) and two synth voices from the same engine as the acid box.
+
+It has its own identity: a **green-phosphor CRT** look (chrome gradient bars,
+starfields, scanlines, beveled panels) inspired by the DOS demoscene, so it is
+instantly distinguishable from the amber acid box.
+
+| Key | Action |
+|---|---|
+| **KP1–8** | PATTERN: select pattern · TRACK/SOUND/MIXER: select track |
+| **+ / −** | PATTERN: toggle step · TRACK: cycle sound · SOUND/MIXER: adjust value |
+| **0** | PATTERN: clear step · TRACK: mute · SOUND/MIXER: reset |
+| **\*** (hold) | Roll a fresh pattern into the slot (tap safe) |
+| **/** | Regenerate the whole 32-pattern bank |
+| **← →** | Step cursor (PATTERN) / mixer column (MIXER) |
+| **↑ ↓** | Track cursor (PATTERN/TRACK) / parameter row (SOUND) |
+| **Enter / NumLock** | Start/stop · cycle PATTERN→TRACK→SOUND→MIXER |
+| **Ctrl+C/V/X** | Bank previous/next · slot half flip (as in ACID mode) |
+
+Patterns persist to `patterns-gb.dat` (override `ATOM_GROOVE_BANK`); the kit
+loads from `/usr/share/atom-acid/drumkit.bin` (override `ATOM_DRUMKIT`), with a
+synthesized fallback kit so the groovebox always boots even without the file.
+Live MIDI notes play the **LEAD** voice over the running pattern; an external
+FM-1 clock drives the transport exactly as in ACID mode. The first boot fills
+all 32 patterns with four genres (house / techno / hip-hop / breaks).
+
+---
+
 ## Rhythmic modulation & analog response (Carnac-style)
 
 Two additive DSP layers, both off by default (CC 86 = 0, CC 88 = 1.0):
@@ -254,6 +287,8 @@ is why a keyboard's notes were ignored.)
 | `ATOM_MIDI_DIR` | MIDI import folder |
 | `ATOM_KEYPAD` | Force keypad device |
 | `ATOM_ACID_BANK` | Pattern bank file path |
+| `ATOM_GROOVE_BANK` | Groovebox bank file path (`patterns-gb.dat`) |
+| `ATOM_DRUMKIT` | Override the MC-303 drum kit binary path |
 | `ATOM_FM1_PORT` | MIDI clock port name |
 | `ATOM_ACID_IMPORT_BPM=0` | Don't let an imported file's tempo override the app BPM |
 | `ATOM_UPDATE_BRANCH` | Branch the update check compares (default: current local branch) |
@@ -305,6 +340,7 @@ Headless sim (renders a WAV + screenshot, no hardware):
 make
 ./build/atom-acid-sim 4 build/test.wav build/screen.ppm
 ```
+
 
 ---
 
@@ -373,5 +409,19 @@ tests/             check.sh — full verification
 make check
 ```
 
-Builds the sim, renders test WAV/PPM, runs the keypad mapping tests, and
-verifies the MIDI legato round-trip.
+Builds the sim, renders test WAV/PPM, runs the keypad mapping tests, verifies
+the MIDI legato round-trip, and exercises the groovebox engine (drum kit,
+synth fallback, generator, transport, bank round-trip, page renders).
+
+## Credits / sources
+
+- **MC-303 drum kit**: the 34 sample hits are authentic Roland MC-303 ROM
+  sounds, recorded from the hardware and shared in the Internet Archive's
+  *drum-machines-collection* (Roland MC-303.zip). Curated and converted by
+  `tools/make_drumkit.py` — suitable for personal use; not for commercial
+  redistribution.
+- **Groovebox visual identity**: green-phosphor CRT / DOS demoscene style,
+  inspired by [johangardhage/dos-bcdemos](https://github.com/johangardhage/dos-bcdemos)
+  (MIT) and the classic demo-scene look. No code from that repository is used.
+- The ROM dumps in the user's `Roland MC-303 v1.03.zip` provided the waveform
+  name/tone reference tables used to tune the bass and lead presets.

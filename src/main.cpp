@@ -8,6 +8,8 @@
 #include "generator.hpp"
 #include "input.hpp"
 #include "mode.hpp"
+#include "groove.hpp"
+#include "groove_ui.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -41,6 +43,11 @@ struct Runtime {
     Voice voice;
     Fx fx;
     Sequencer seq;
+    // MC-303-style groovebox engine (active when rt.groove is set).
+    GrooveState gst;
+    DrumKit kit;
+    Voice gbass, glead;
+    std::atomic<bool> groove{false};
     std::atomic<bool> quit{false};
     std::atomic<float> bpm{130.0f};     // measured tempo (external clock)
     std::atomic<float> base_bpm{130.0f};// internal tempo (used until/unless external)
@@ -117,6 +124,58 @@ struct Runtime {
 long long now_ms() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+// ---- groovebox helpers ----
+
+// Apply a bass/lead preset program to a Voice.
+inline void apply_gb_program(Voice& v, int which, int idx) {
+    const GBProgram& pr = gb_program(which, idx);
+    v.square_mix = pr.square;
+    v.tri_mix = pr.tri;
+    v.sub_mix = pr.sub;
+    v.cutoff_base = pr.cutoff;
+    v.resonance = pr.res;
+    v.decay_s = pr.decay;
+    v.drive = pr.drive;
+    v.siren_range_st = pr.siren;
+    v.siren_rate_hz = 0.8f;
+    v.configure();
+}
+
+// Fire the step's events into the kit and the bass/lead voices. Called under
+// rt.mu from either the internal ticker or the external MIDI clock.
+inline void groove_step(const GrooveState& gs, DrumKit& kit, Voice& bass,
+                        Voice& lead, int step) {
+    for (int t = 0; t < kGBTracks; ++t) {
+        if (gs.mute[t]) continue;
+        const auto& st = gs.pats[gs.pattern_of()][t][step % kGBSteps];
+        if (!st.on) continue;
+        const float vel = static_cast<float>(st.vel) / 127.0f;
+        const bool accent = st.vel >= 112;
+        if (t < kGBDrums) {
+            kit.trigger(t, gs.sound[t], gs.tune[t], vel);
+        } else if (t == GB_BASS) {
+            bass.note_on(st.note, false, accent, vel);
+        } else {
+            lead.note_on(st.note, false, accent, vel);
+        }
+    }
+}
+
+inline void groove_clock_pulse(Runtime& rt) {
+    std::lock_guard<std::mutex> lock(rt.mu);
+    rt.gst.clock(rt.ppqn.load(), [&](int s) {
+        groove_step(rt.gst, rt.kit, rt.gbass, rt.glead, s);
+    });
+}
+
+inline void groove_stop_all(Runtime& rt) {
+    std::lock_guard<std::mutex> lock(rt.mu);
+    rt.gst.stop();
+    rt.kit.note_off_all();
+    rt.gbass.note_off();
+    rt.glead.note_off();
 }
 
 // Is the sequencer currently following the external MIDI clock?
@@ -325,7 +384,163 @@ constexpr long long kClockTimeoutMs = 700;
     }
 }
 
+// ---- groovebox UI handler ----
+[[maybe_unused]] void handle_groove_ui(Runtime& rt) {
+    const int page = rt.page.load();
+
+    // Transport toggle from keys (Enter/Space toggles rt.play).
+    {
+        static bool last_play = true;
+        const bool p = rt.play.load();
+        if (p != last_play) {
+            last_play = p;
+            std::lock_guard<std::mutex> lock(rt.mu);
+            if (p) {
+                if (rt.clock_mode.load() == Sequencer::ModeExternal) {
+                    rt.gst.arm_start();
+                } else {
+                    rt.gst.start();
+                    groove_step(rt.gst, rt.kit, rt.gbass, rt.glead, 0);
+                }
+            } else {
+                rt.gst.stop();
+                rt.kit.note_off_all();
+                rt.gbass.note_off();
+                rt.glead.note_off();
+            }
+        }
+    }
+    // Panic (Backspace): stop and release everything.
+    if (rt.panic.exchange(false)) {
+        rt.play.store(false);
+        std::lock_guard<std::mutex> lock(rt.mu);
+        rt.gst.stop();
+        rt.kit.note_off_all();
+        rt.gbass.note_off();
+        rt.glead.note_off();
+    }
+    // Pattern navigation (same keys as the acid box).
+    const int pd = rt.pat_delta.exchange(0);
+    if (pd) {
+        std::lock_guard<std::mutex> lock(rt.mu);
+        int pn = (rt.gst.pattern_of() + pd) % kGBPatterns;
+        if (pn < 0) pn += kGBPatterns;
+        rt.gst.set_pattern(pn);
+    }
+    const int bd = rt.bank_delta.exchange(0);
+    if (bd) {
+        std::lock_guard<std::mutex> lock(rt.mu);
+        rt.gst.curBank = (rt.gst.curBank + bd + 4) % 4;
+    }
+    if (rt.half_toggle.exchange(false)) {
+        std::lock_guard<std::mutex> lock(rt.mu);
+        rt.gst.half = !rt.gst.half;
+    }
+    // Generators: * (hold) rolls the current pattern, / regenerates the bank.
+    if (rt.gen_roll.exchange(false)) {
+        std::lock_guard<std::mutex> lock(rt.mu);
+        const std::uint32_t s = rt.gen_seed.fetch_add(1);
+        populate_groove_pattern(rt.gst, s, rt.gst.pattern_of());
+    }
+    if (rt.gen_song.exchange(false)) {
+        std::lock_guard<std::mutex> lock(rt.mu);
+        const std::uint32_t s = rt.gen_seed.fetch_add(1);
+        populate_groove_bank(rt.gst, s);
+    }
+
+    const int n = rt.inc.exchange(0);
+    const int d = rt.dec.exchange(0);
+    const int dir = n - d;
+    const bool resetCmd = rt.cmd_rst.exchange(false);
+
+    if (page == 0) {
+        // PATTERN: cursor = (track, step); +/- toggles the step, 0 clears.
+        std::lock_guard<std::mutex> lock(rt.mu);
+        rt.gst.curTrack = std::clamp(rt.selected.load(), 0, kGBTracks - 1);
+        rt.gst.curStep = std::clamp(rt.sel_pad.load(), 0, kGBSteps - 1);
+        const int ps = rt.pat_set.exchange(-1);
+        if (ps >= 0) rt.gst.curPat = ps;
+        if (dir != 0) {
+            GrooveState::Step& s = rt.gst.step(rt.gst.curTrack, rt.gst.curStep);
+            s.on = !s.on;
+            if (s.on) s.vel = 100;
+        }
+        if (resetCmd) {
+            GrooveState::Step& s = rt.gst.step(rt.gst.curTrack, rt.gst.curStep);
+            s.on = false;
+        }
+        return;
+    }
+    if (page == 1) {
+        // TRACK: cursor = track; +/- cycles its sound, 0 toggles mute.
+        std::lock_guard<std::mutex> lock(rt.mu);
+        const int ps = rt.pat_set.exchange(-1);
+        if (ps >= 0) rt.gst.curTrack = ps;
+        rt.gst.curTrack = std::clamp(rt.selected.load(), 0, kGBTracks - 1);
+        if (dir != 0) {
+            const int t = rt.gst.curTrack;
+            const int cnt = t < kGBDrums
+                ? std::max(1, rt.kit.sound_count())
+                : 4;
+            rt.gst.sound[t] = (rt.gst.sound[t] + dir + cnt) % cnt;
+            if (t == GB_BASS) apply_gb_program(rt.gbass, GB_BASS, rt.gst.sound[t]);
+            else if (t == GB_LEAD) apply_gb_program(rt.glead, GB_LEAD, rt.gst.sound[t]);
+        }
+        if (resetCmd) rt.gst.mute[rt.gst.curTrack] = !rt.gst.mute[rt.gst.curTrack];
+        return;
+    }
+    if (page == 2) {
+        // SOUND: per-track parameter rows.
+        std::lock_guard<std::mutex> lock(rt.mu);
+        const int ps = rt.pat_set.exchange(-1);
+        if (ps >= 0) rt.gst.curTrack = ps;
+        const int t = rt.gst.curTrack;
+        const int nrows = (t < kGBDrums) ? 3 : 5;
+        const int row = std::clamp(rt.selected.load(), 0, nrows - 1);
+        if (row == 0 && dir != 0) {
+            const int cnt = (t < kGBDrums) ? std::max(1, rt.kit.sound_count()) : 4;
+            rt.gst.sound[t] = (rt.gst.sound[t] + dir + cnt) % cnt;
+            if (t == GB_BASS) apply_gb_program(rt.gbass, GB_BASS, rt.gst.sound[t]);
+            else if (t == GB_LEAD) apply_gb_program(rt.glead, GB_LEAD, rt.gst.sound[t]);
+        } else if (t < kGBDrums) {
+            if (row == 1 && (dir != 0 || resetCmd))
+                rt.gst.tune[t] = std::clamp(rt.gst.tune[t] + dir, -24, 24);
+            else if (row == 2 && (dir != 0 || resetCmd))
+                rt.gst.level[t] = std::clamp(
+                    resetCmd ? 0.85f : rt.gst.level[t] + dir * 0.05f, 0.0f, 1.5f);
+        } else if (row == 4 && (dir != 0 || resetCmd)) {
+            rt.gst.level[t] = std::clamp(
+                resetCmd ? 0.8f : rt.gst.level[t] + dir * 0.05f, 0.0f, 1.5f);
+        }
+        return;
+    }
+    // MIXER: faders per track + master + FX.
+    std::lock_guard<std::mutex> lock(rt.mu);
+    const int ps = rt.pat_set.exchange(-1);
+    if (ps >= 0) rt.selected.store(ps);
+    const int col = std::clamp(rt.selected.load(), 0, kGBTracks + 1);
+    if (dir != 0 || resetCmd) {
+        const float delta = resetCmd ? -100.0f : static_cast<float>(dir) * 0.05f;
+        if (col < kGBTracks) {
+            rt.gst.level[col] = std::clamp(
+                rt.gst.level[col] + delta, 0.0f, 1.5f);
+        } else if (col == kGBTracks) {
+            rt.gst.master = std::clamp(rt.gst.master + delta, 0.0f, 1.5f);
+        } else {
+            rt.gst.fxSend = std::clamp(
+                rt.gst.fxSend + delta, 0.0f, 1.0f);
+        }
+        if (resetCmd) {
+            if (col < kGBTracks) rt.gst.level[col] = 0.85f;
+            else if (col == kGBTracks) rt.gst.master = 0.95f;
+            else rt.gst.fxSend = 0.30f;
+        }
+    }
+}
+
 [[maybe_unused]] void set_param(Runtime& rt, int cc, int value) {
+    if (rt.groove.load()) return; // CC editor maps to the acid voice only
+
     const float v = static_cast<float>(value) / 127.0f;
     switch (cc) {
     case 74: rt.seq.knobs.cutoff = 200.0f + v * 7800.0f; break;   // filter cutoff
@@ -739,6 +954,10 @@ struct AlsaAudio {
 
     template <typename Sample>
     void render(Runtime& rt, std::vector<Sample>& buf, float scale) {
+        if (rt.groove.load()) {
+            render_groove(rt, buf, scale);
+            return;
+        }
         // Apply keypad-selected reverb depth (00 key) only when it changes, so
         // an ATOM_REVERB env override is not silently overwritten every period.
         const float revm[3] = {0.26f, 0.38f, 0.52f};
@@ -750,6 +969,36 @@ struct AlsaAudio {
         float peak = 0.0f;
         for (int i = 0; i < period_; ++i) {
             const float s = std::clamp(rt.fx.next(rt.voice.next()), -1.0f, 1.0f);
+            peak = std::max(peak, std::abs(s));
+            const auto v = static_cast<Sample>(s * scale);
+            buf[static_cast<std::size_t>(i) * 2] = v;
+            buf[static_cast<std::size_t>(i) * 2 + 1] = v;
+        }
+        rt.peak.store(peak);
+        rt.rendered.fetch_add(static_cast<unsigned long long>(period_),
+                              std::memory_order_relaxed);
+    }
+
+    // Groovebox render: drum kit + bass/lead synth through the shared FX.
+    template <typename Sample>
+    void render_groove(Runtime& rt, std::vector<Sample>& buf, float scale) {
+        float echo_mix = 0.0f, rev_mix = 0.0f, master = 0.95f;
+        {
+            std::lock_guard<std::mutex> lock(rt.mu);
+            rt.kit.apply_gains(rt.gst.level, rt.gst.mute);
+            master = rt.gst.master;
+            echo_mix = rt.fx.echo_mix * rt.gst.fxSend;
+            rev_mix = rt.fx.rev_mix * rt.gst.fxSend;
+        }
+        rt.fx.echo_mix = echo_mix;
+        rt.fx.rev_mix = rev_mix;
+        float peak = 0.0f;
+        for (int i = 0; i < period_; ++i) {
+            const float d = rt.kit.next();
+            const float b = rt.gbass.next() * rt.gst.level[GB_BASS];
+            const float l = rt.glead.next() * rt.gst.level[GB_LEAD];
+            const float mix = std::clamp((d + b + l) * master, -1.5f, 1.5f);
+            const float s = std::clamp(rt.fx.next(mix), -1.0f, 1.0f);
             peak = std::max(peak, std::abs(s));
             const auto v = static_cast<Sample>(s * scale);
             buf[static_cast<std::size_t>(i) * 2] = v;
@@ -803,6 +1052,164 @@ struct AlsaAudio {
     }
 };
 
+void subscribe_all_inputs(snd_seq_t* seq, int port);
+
+// MIDI thread for the groovebox. Same subscriptions as the acid box, but:
+// clocks drive the groove transport, live notes play the lead voice, and
+// program changes select patterns (CC banks/knobs are acid-scoped).
+void run_midi_groove(Runtime& rt) {
+    snd_seq_t* seq = nullptr;
+    if (snd_seq_open(&seq, "default", SND_SEQ_OPEN_INPUT | SND_SEQ_NONBLOCK, 0) < 0)
+        return;
+    snd_seq_nonblock(seq, 1);
+    snd_seq_set_client_name(seq, "Atom Groovebox");
+    const int port = snd_seq_create_simple_port(
+        seq, "GB clock in",
+        SND_SEQ_PORT_CAP_WRITE | SND_SEQ_PORT_CAP_SUBS_WRITE,
+        SND_SEQ_PORT_TYPE_APPLICATION | SND_SEQ_PORT_TYPE_MIDI_GENERIC);
+    subscribe_all_inputs(seq, port);
+    auto last_scan = std::chrono::steady_clock::now();
+
+    struct pollfd pfds[8];
+    const int nfds = snd_seq_poll_descriptors(seq, pfds, 8, POLLIN);
+
+    std::vector<int> held_notes;
+    int current_note = -1;
+    auto release_note = [&](int note) {
+        auto it = std::find(held_notes.begin(), held_notes.end(), note);
+        if (it == held_notes.end()) return;
+        held_notes.erase(it);
+        rt.midi_held.store(!held_notes.empty());
+        if (held_notes.empty()) {
+            rt.glead.note_off();
+            current_note = -1;
+        } else if (note == current_note) {
+            const int prev = held_notes.back();
+            if (prev != current_note) {
+                rt.glead.note_on(static_cast<float>(prev), true, false);
+                current_note = prev;
+            }
+        }
+    };
+    auto release_all_notes = [&]() {
+        held_notes.clear();
+        current_note = -1;
+        rt.glead.note_off();
+        rt.midi_held.store(false);
+    };
+    // Shared with the internal ticker: step the groove transport.
+    auto fire_clock = [&]() {
+        std::lock_guard<std::mutex> lock(rt.mu);
+        rt.gst.clock(24, [&](int s) {
+            groove_step(rt.gst, rt.kit, rt.gbass, rt.glead, s);
+        });
+        rt.last_clock_ms.store(now_ms());
+    };
+    while (!rt.quit.load()) {
+        {
+            const auto now = std::chrono::steady_clock::now();
+            if (now - last_scan >= std::chrono::seconds(1)) {
+                last_scan = now;
+                subscribe_all_inputs(seq, port);
+            }
+        }
+        if (!held_notes.empty() && now_ms() - rt.last_midi_ms.load() > 30000) {
+            std::lock_guard<std::mutex> lock(rt.mu);
+            release_all_notes();
+        }
+        if (poll(pfds, static_cast<nfds_t>(nfds), 50) <= 0) continue;
+        snd_seq_event_input_pending(seq, 1);
+        int guard = 0;
+        while (guard++ < 512 && snd_seq_event_input_pending(seq, 0) > 0) {
+            snd_seq_event_t* ev = nullptr;
+            if (snd_seq_event_input(seq, &ev) < 0 || !ev) break;
+            switch (ev->type) {
+            case SND_SEQ_EVENT_CLOCK: {
+                const bool first = !rt.clock_seen.exchange(true);
+                rt.external_clock.store(true);
+                if (rt.clock_mode.load() != Sequencer::ModeInternal) {
+                    if (first) {
+                        std::lock_guard<std::mutex> lock(rt.mu);
+                        rt.gst.arm_start();
+                    }
+                    fire_clock();
+                }
+                break;
+            }
+            case SND_SEQ_EVENT_START: {
+                if (rt.clock_mode.load() == Sequencer::ModeInternal) break;
+                std::lock_guard<std::mutex> lock(rt.mu);
+                rt.play.store(true);
+                rt.gst.arm_start();
+                rt.clock_seen.store(true);
+                break;
+            }
+            case SND_SEQ_EVENT_CONTINUE: {
+                if (rt.clock_mode.load() == Sequencer::ModeInternal) break;
+                std::lock_guard<std::mutex> lock(rt.mu);
+                rt.play.store(true);
+                rt.gst.cont();
+                break;
+            }
+            case SND_SEQ_EVENT_STOP: {
+                if (rt.clock_mode.load() == Sequencer::ModeInternal) break;
+                std::lock_guard<std::mutex> lock(rt.mu);
+                rt.play.store(false);
+                rt.gst.stop();
+                rt.kit.note_off_all();
+                rt.gbass.note_off();
+                rt.glead.note_off();
+                release_all_notes();
+                break;
+            }
+            case SND_SEQ_EVENT_NOTEON: {
+                const int note = ev->data.note.note;
+                const int vel = ev->data.note.velocity;
+                std::lock_guard<std::mutex> lock(rt.mu);
+                if (vel > 0) {
+                    const bool legato = !held_notes.empty();
+                    auto it = std::find(held_notes.begin(), held_notes.end(), note);
+                    if (it != held_notes.end()) held_notes.erase(it);
+                    held_notes.push_back(note);
+                    current_note = note;
+                    rt.glead.note_on(static_cast<float>(note), legato,
+                                     vel >= 100, std::clamp(vel / 127.0f, 0.2f, 1.0f));
+                    rt.midi_held.store(true);
+                    rt.last_midi_ms.store(now_ms());
+                } else {
+                    release_note(note);
+                    rt.last_midi_ms.store(now_ms());
+                }
+                break;
+            }
+            case SND_SEQ_EVENT_NOTEOFF: {
+                const int note = ev->data.note.note;
+                std::lock_guard<std::mutex> lock(rt.mu);
+                release_note(note);
+                rt.last_midi_ms.store(now_ms());
+                break;
+            }
+            case SND_SEQ_EVENT_CONTROLLER: {
+                if (ev->data.control.param == 120 || ev->data.control.param == 123 ||
+                    ev->data.control.param == 121) {
+                    std::lock_guard<std::mutex> lock(rt.mu);
+                    release_all_notes();
+                }
+                break;
+            }
+            case SND_SEQ_EVENT_PGMCHANGE: {
+                std::lock_guard<std::mutex> lock(rt.mu);
+                rt.gst.set_pattern(ev->data.control.value % kGBPatterns);
+                break;
+            }
+            default:
+                break;
+            }
+        }
+    }
+    snd_seq_close(seq);
+}
+
 // Subscribe to every MIDI input-capable port so live notes from any USB MIDI
 // keyboard (Cantabile MK2, etc.) reach the voice. Clock/transport handling
 // stays identical — a keyboard sends no clock, and the FM-1 clock still
@@ -810,8 +1217,7 @@ struct AlsaAudio {
 // of keeping a list of client:port keys) makes this safe to run once a second
 // and immune to ALSA reusing an id for a replugged device; a clock is still
 // delivered exactly once.
-void subscribe_all_inputs(snd_seq_t* seq, int port) {
-    snd_seq_client_info_t* ci = nullptr;
+void subscribe_all_inputs(snd_seq_t* seq, int port) {    snd_seq_client_info_t* ci = nullptr;
     snd_seq_port_info_t* pi = nullptr;
     snd_seq_client_info_alloca(&ci);
     snd_seq_port_info_alloca(&pi);
@@ -841,6 +1247,10 @@ void subscribe_all_inputs(snd_seq_t* seq, int port) {
 }
 
 void run_midi(Runtime& rt) {
+    if (rt.groove.load()) {
+        run_midi_groove(rt);
+        return;
+    }
     snd_seq_t* seq = nullptr;
     // Non-blocking: snd_seq_event_input() must never park on an empty FIFO,
     // or shutdown cannot join this thread.
@@ -1167,7 +1577,9 @@ int run_import_menu(Runtime& rt, std::atomic<bool>* quit) {
     rt.update_state.store(
         n >= 8 && std::strncmp(cur, rt.update_hash, 8) == 0 ? 2 : 3);
 }
+#endif // USE_ALSA (target audio/MIDI/update backend)
 
+#ifdef USE_ALSA
 int run_target(Runtime& rt) {
     FbCanvas fb;
     if (!fb.open()) {
@@ -1337,7 +1749,119 @@ int run_target(Runtime& rt) {
     save_bank(rt);
     return 0;
 }
-#endif
+
+#ifdef USE_ALSA
+// The MC-303-style groovebox target. Shares the audio/keypad/MIDI plumbing
+// with the acid box but runs its own engine, screens and bank file.
+int run_groove_target(Runtime& rt) {
+    FbCanvas fb;
+    if (!fb.open()) {
+        std::fprintf(stderr, "atom-acid: cannot open /dev/fb0 (need video group + a VT)\n");
+        return 1;
+    }
+    AlsaAudio audio;
+    if (!audio.open()) {
+        std::fprintf(stderr, "atom-acid: cannot open ALSA playback device\n");
+        return 1;
+    }
+    // Drum kit (authentic MC-303 samples; synthesized fallback if missing).
+    rt.kit.load(std::getenv("ATOM_DRUMKIT"));
+    // Groove bank: load saved patterns, else generate one and persist it.
+    const bool had_bank = load_groove_bank(rt.gst);
+    if (!had_bank) {
+        populate_groove_bank(rt.gst, rt.gen_seed.load());
+        save_groove_bank(rt.gst);
+    }
+    {
+        std::lock_guard<std::mutex> lock(rt.mu);
+        const float rate = static_cast<float>(audio.rate);
+        rt.voice.sample_rate = rate;
+        rt.kit.set_rate(rate);
+        rt.gbass.sample_rate = rate;
+        rt.glead.sample_rate = rate;
+        rt.fx.sample_rate = rate;
+        apply_gb_program(rt.gbass, GB_BASS, rt.gst.sound[GB_BASS]);
+        apply_gb_program(rt.glead, GB_LEAD, rt.gst.sound[GB_LEAD]);
+        rt.fx.configure();
+    }
+    rt.groove.store(true);
+    {
+        std::lock_guard<std::mutex> lock(rt.mu);
+        GrooveUIState ui;
+        ui.bpm = static_cast<int>(rt.base_bpm.load());
+        ui.curPat = rt.gst.pattern_of();
+        draw_groove_screen(fb, rt.gst, rt.kit, ui);
+        fb.flush();
+    }
+    std::thread audio_thread([&] { audio.run(rt); });
+    std::thread midi_thread([&] { run_midi(rt); });
+
+    KeypadTarget kt{&rt.selected, &rt.play, &rt.inc, &rt.dec, &rt.page,
+                     &rt.sel_pad, &rt.pat_set, &rt.step_count, &rt.gen_roll, &rt.gen_song,
+                     &rt.base_bpm, &rt.pat_delta, &rt.bank_delta, &rt.half_toggle,
+                     &rt.panic, &rt.clock_mode, &rt.ppqn, &rt.cmd_acc, &rt.cmd_sli,
+                     &rt.cmd_rst, &rt.rev_depth, &rt.groove};
+    std::thread kpad_thread([&] {
+        keypad_run(kt, std::getenv("ATOM_KEYPAD"), rt.quit);
+    });
+
+    auto last_ui = std::chrono::steady_clock::now();
+    auto last_tick = std::chrono::steady_clock::now();
+    while (!rt.quit.load()) {
+        handle_groove_ui(rt);
+        const auto now = std::chrono::steady_clock::now();
+        if (!external_active(rt)) {
+            // Resume from an external STOP, like the acid box.
+            if (rt.play.load() && !rt.gst.running()) {
+                std::lock_guard<std::mutex> lock(rt.mu);
+                rt.gst.cont();
+            }
+            const float b = rt.base_bpm.load();
+            const float q = static_cast<float>(rt.ppqn.load());
+            const auto period = std::chrono::microseconds(static_cast<long long>(
+                60000000.0 / (b * q)));
+            if (now - last_tick > std::chrono::milliseconds(250)) last_tick = now;
+            while (now - last_tick >= period) {
+                last_tick += period;
+                std::lock_guard<std::mutex> lock(rt.mu);
+                rt.gst.clock(rt.ppqn.load(), [&](int s) {
+                    groove_step(rt.gst, rt.kit, rt.gbass, rt.glead, s);
+                });
+            }
+        }
+        if (std::chrono::duration_cast<std::chrono::milliseconds>(now - last_ui).count() >= 60) {
+            last_ui = now;
+            GrooveState snap;
+            {
+                std::lock_guard<std::mutex> lock(rt.mu);
+                snap = rt.gst;
+            }
+            GrooveUIState ui;
+            ui.page = rt.page.load();
+            ui.selRow = std::max(0, rt.selected.load());
+            ui.selCol = std::max(0, rt.sel_pad.load());
+            ui.bpm = static_cast<int>(rt.base_bpm.load());
+            ui.playing = rt.gst.running();
+            ui.external = external_active(rt);
+            ui.curPat = snap.pattern_of();
+            ui.kitLoaded = rt.kit.loaded();
+            ui.peak = rt.peak.load();
+            static int gb_frame = 0;
+            ui.frame = gb_frame++;
+            draw_groove_screen(fb, snap, rt.kit, ui);
+            fb.flush();
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    midi_thread.join();
+    audio_thread.join();
+    kpad_thread.join();
+    save_groove_bank(rt.gst);
+    return 0;
+}
+#endif // USE_ALSA
+
+#endif // USE_ALSA
 
 } // namespace
 
@@ -1379,10 +1903,10 @@ int main(int argc, char** argv) {
     // Own the VT completely: no console text can overlay the framebuffer UI.
     VtGraphics vt;
     vt.enter();
-    // Boot menu: choose RECORDER or ACID BOX (same aesthetic).
+    // Boot menu: choose RECORDER, ACID BOX or GROOVEBOX (same aesthetic).
     // Leaving the recorder returns to this menu instead of exiting.
+    ModeChoice mc = ModeChoice::Acid;
     for (;;) {
-        ModeChoice mc = ModeChoice::Acid;
         SaveChoice sc = SaveChoice::Disk;
         std::string rec_dir;
         bool acid = true;
@@ -1392,9 +1916,11 @@ int main(int argc, char** argv) {
             run_import_menu(rt, &rt.quit);
             continue; // one key sends us back to this menu
         }
+        if (mc == ModeChoice::Groove) break;
         run_recorder(rec_dir, &rt.quit);
     }
-    const int rc = run_target(rt);
+    const int rc = (mc == ModeChoice::Groove) ? run_groove_target(rt)
+                                              : run_target(rt);
     if (update_thread.joinable()) update_thread.join();
     return rc;
 #else

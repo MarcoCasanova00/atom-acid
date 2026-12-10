@@ -143,6 +143,33 @@ slots become generative patterns. Once the bank file exists it is loaded
   <tr><td><b>WAIL</b></td><td><b>Predominant</b> — long sustained siren/horn cries</td></tr>
 </table>
 
+<h2>6b. The groovebox (MC-303 style)</h2>
+<p>The boot menu's <b>GROOVEBOX</b> entry starts a second instrument: a 16-step,
+8-track pattern machine (<b>KICK SNARE CLAP CHAT OHAT PERC BASS LEAD</b>) with the
+authentic <b>MC-303 drum kit</b> (real ROM samples shipped as
+<code>data/drumkit.bin</code>) and two synth voices from the same engine. It has
+its own visual identity — a green-phosphor CRT look with chrome bars, starfields
+and scanlines, inspired by the DOS demoscene — so it never looks like the acid
+box.</p>
+<table>
+  <tr><th>Key</th><th>Action</th></tr>
+  <tr><td><kbd>KP1–8</kbd></td><td>PATTERN: select pattern · TRACK/SOUND/MIXER: select track</td></tr>
+  <tr><td><kbd>+ / −</kbd></td><td>PATTERN: toggle step · TRACK: cycle sound · SOUND/MIXER: adjust value</td></tr>
+  <tr><td><kbd>0</kbd></td><td>PATTERN: clear step · TRACK: mute · SOUND/MIXER: reset</td></tr>
+  <tr><td><kbd>*</kbd> (hold)</td><td>Roll a fresh pattern into the current slot (tap safe)</td></tr>
+  <tr><td><kbd>/</kbd></td><td>Regenerate the 32-pattern bank</td></tr>
+  <tr><td><kbd>← →</kbd></td><td>Step cursor (PATTERN) / mixer column (MIXER)</td></tr>
+  <tr><td><kbd>↑ ↓</kbd></td><td>Track cursor (PATTERN/TRACK) / parameter row (SOUND)</td></tr>
+  <tr><td><kbd>Enter</kbd>, <kbd>NumLock</kbd></td><td>Start/stop · cycle PATTERN→TRACK→SOUND→MIXER</td></tr>
+  <tr><td><kbd>Ctrl+C/V/X</kbd></td><td>Bank previous/next · slot half flip (as in ACID mode)</td></tr>
+</table>
+<p>Patterns live in <code>patterns-gb.dat</code> (override
+<code>ATOM_GROOVE_BANK</code>); the kit loads from
+<code>/usr/share/atom-acid/drumkit.bin</code> (override <code>ATOM_DRUMKIT</code>)
+with a synthesized fallback if missing. Live MIDI notes play the <b>LEAD</b>
+voice over the running pattern; an external FM-1 clock drives the transport
+exactly as in ACID mode.</p>
+
 <h2>7. MIDI CC</h2>
 <table>
   <tr><th>CC</th><th>Parameter</th></tr>
