@@ -1858,6 +1858,11 @@ int run_groove_target(Runtime& rt) {
             GrooveUIState ui;
             ui.page = rt.page.load();
             ui.selRow = std::max(0, rt.selected.load());
+            // SOUND page rows are bounded (3/5 params + COLORS); keep the
+            // highlight inside them when a rapid UP pushed the cursor above.
+            if (ui.page == 2)
+                ui.selRow = std::min(ui.selRow,
+                    (snap.curTrack < kGBDrums ? 3 : 5));
             ui.selCol = std::max(0, rt.sel_pad.load());
             ui.bpm = static_cast<int>(rt.base_bpm.load());
             ui.playing = rt.gst.running();
