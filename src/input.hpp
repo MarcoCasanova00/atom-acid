@@ -64,18 +64,20 @@ struct KeypadTarget {
 };
 
 inline void keypad_key(KeypadTarget& t, std::uint16_t code, int value) {
-    if (value <= 0) return; // ignore release; autorepeat (value 2) is value >= 1
+    // Track the Ctrl modifier on BOTH press and release. The LK22's top row
+    // (Copy/Cut/Paste) emits Ctrl+C/X/V, so the latch must clear when Ctrl is
+    // released; otherwise every later plain C/X/V is swallowed as a bank op.
+    static bool ctrl_held = false;
+    if (code == KEY_LEFTCTRL || code == KEY_RIGHTCTRL) {
+        ctrl_held = (value != 0);
+        return;
+    }
+    if (value <= 0) return; // ignore other key releases; value 2 = autorepeat
 
     const int page = t.page ? t.page->load() & 3 : 0;
 
     // The LK22's top-row Copy/Cut/Paste keys emit standard Ctrl+C / Ctrl+X /
-    // Ctrl+V combos (not the special COPY/CUT/PASTE scancodes). Track the Ctrl
-    // modifier so we can catch those and map them to bank navigation.
-    static bool ctrl_held = false;
-    if (code == KEY_LEFTCTRL || code == KEY_RIGHTCTRL) {
-        ctrl_held = (value >= 1);
-        return;
-    }
+    // Ctrl+V combos (not the special COPY/CUT/PASTE scancodes).
     if (value == 1 && ctrl_held) {
         if (code == KEY_C && t.bank_delta) {      // Ctrl+C = Copy (bank prev)
             t.bank_delta->fetch_add(-1); return;
@@ -206,7 +208,7 @@ inline void keypad_key(KeypadTarget& t, std::uint16_t code, int value) {
             const int max_steps = t.step_count->load();
             t.sel_pad->store((p + 1) % max_steps);
         } else if (t.selected) {
-            t.selected->store((t.selected->load() + 1) % 6);
+            t.selected->store((t.selected->load() + 1) % 7);
         }
         break;
     case KEY_LEFT:
@@ -215,7 +217,7 @@ inline void keypad_key(KeypadTarget& t, std::uint16_t code, int value) {
             const int max_steps = t.step_count->load();
             t.sel_pad->store((p + max_steps - 1) % max_steps);
         } else if (t.selected) {
-            t.selected->store((t.selected->load() + 5) % 6);
+            t.selected->store((t.selected->load() + 6) % 7);
         }
         break;
     case KEY_PAGEUP:

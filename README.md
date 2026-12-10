@@ -134,10 +134,11 @@ Drop `.mid` files into the live MIDI folder:
 /var/lib/atom-acid/midi/      (or ~/.atom-acid/midi/ with a HOME set)
 ```
 
-On the next boot, each file becomes **one full-length pattern** in its own
-slot (A01, A02, …). Override the folder with `ATOM_MIDI_DIR=path`.
+On the first boot (or any time from the boot menu's **IMPORT MIDI** entry),
+each file becomes **one full-length pattern** in its own slot (A01, A02, …).
+Override the folder with `ATOM_MIDI_DIR=path`.
 
-- Format 0 and 1, any PPQN
+- Format 0 and 1, any PPQN, including **running status** (most DAW exports)
 - The whole file is quantized to 16th-note steps and kept **in full** — an
   8-bar line is one 128-step pattern, not fragments
 - Pitch → root-relative semitone (C2 = 36); velocity → level + accent
@@ -147,6 +148,9 @@ slot (A01, A02, …). Override the folder with `ATOM_MIDI_DIR=path`.
 
 The import is written into the bank, so the `.mid` files are only needed once.
 After import, the remaining empty slots are auto-filled with genre patterns.
+Once `patterns.dat` exists, later boots load it **as-is** (keypad edits and
+`*` rolls survive a reboot); use the boot menu's IMPORT MIDI entry to add new
+files, or delete `patterns.dat` to rebuild everything from the folder.
 
 ---
 

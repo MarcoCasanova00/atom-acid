@@ -176,11 +176,15 @@ def build(workdir):
 
     story.append(P("6. MIDI import", "h1"))
     story.append(P("Drop `.mid` files into `/var/lib/atom-acid/midi/` (or "
-                   "`~/.atom-acid/midi/`). Each file becomes ONE full-length pattern "
-                   "(A01, A02, …): an 8-bar file is a single 128-step slot. Pitch, "
-                   "velocity, per-step gate (staccato vs legato), slides (overlap or "
-                   "pitch-bend) and the file's tempo are all captured. Set "
-                   "`ATOM_ACID_IMPORT_BPM=0` if you'd rather keep the app's own tempo."))
+                   "\"~/.atom-acid/midi/\") and choose IMPORT MIDI from the boot "
+                   "menu (the first boot imports them automatically). Each file "
+                   "becomes ONE full-length pattern (A01, A02, …): an 8-bar file "
+                   "is a single 128-step slot. Pitch, velocity, per-step gate "
+                   "(staccato vs legato), slides (overlap or pitch-bend), the "
+                   "file's tempo, and running status are all supported. Once the "
+                   "bank exists it loads as-is, so keypad edits survive a reboot. "
+                   "Set ATOM_ACID_IMPORT_BPM=0 if you'd rather keep the app's "
+                   "own tempo."))
 
     story.append(P("7. Generative bank", "h1"))
     story.append(P("Empty slots are auto-filled with genre-aware patterns: hardtekk, "

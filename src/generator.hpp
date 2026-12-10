@@ -166,6 +166,10 @@ inline void generate_pattern(Sequencer& seq, int slot, const GenParams& p) {
     down.accent = true;
     down.slide = false;
     seq.set_bank_step(slot, 0, down);
+    // This generator always writes a 16-step cell. Reset the length so a slot
+    // that previously held a longer (32/64/128-step) pattern does not keep a
+    // stale tail when the song arc overwrites it.
+    seq.set_pattern_length(slot, 16);
 }
 
 // Generate the full Hypnotik-style arc across five slots starting at `base`:
@@ -256,9 +260,12 @@ inline void generate_genre_pattern(Sequencer& seq, int slot, int steps,
     int last_active = 0;
     int prev = 0;
     for (int i = 0; i < n; ++i) {
-        const bool active = (flavor == GenreHardTekk) ? htk[i] :
-                            (flavor == GenreTekno)   ? tek[i] :
-                            (flavor == GenreTribe)   ? tri[i] : men[i];
+        // The rhythm tables are one 64-step cell; longer slots (up to 512)
+        // repeat it instead of indexing past the array.
+        const int ti = i % 64;
+        const bool active = (flavor == GenreHardTekk) ? htk[ti] :
+                            (flavor == GenreTekno)   ? tek[ti] :
+                            (flavor == GenreTribe)   ? tri[ti] : men[ti];
         Step s;
         if (!active) {
             s.rest = true;

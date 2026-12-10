@@ -205,14 +205,27 @@ inline bool ensure_dir(const std::string& p) {
     return ::mkdir(p.c_str(), 0755) == 0 || errno == EEXIST;
 }
 
-// Find a mounted SD/removable target. Returns mountpoint or empty.
+// True when `p` is itself a mount point (its st_dev differs from its parent).
+// Cheaper and more reliable than guessing from the folder layout.
+inline bool is_mountpoint(const std::string& p) {
+    struct stat self{};
+    if (::stat(p.c_str(), &self) != 0) return false;
+    const std::size_t slash = p.find_last_of('/');
+    const std::string parent = slash == 0 ? "/" : p.substr(0, slash);
+    struct stat up{};
+    if (::stat(parent.c_str(), &up) != 0) return false;
+    return self.st_dev != up.st_dev;
+}
+
+// Find a mounted SD/removable target. Returns the mount point or empty.
+// Handles /run/media/<user>/<label>, /media/<label> and /mnt/<label> without
+// descending into the card's own folders (which used to make the recorder save
+// into e.g. /media/CARD/DCIM instead of the mount point).
 inline std::string find_sd_mount() {
-    // check common mount roots
     const char* roots[] = {"/run/media", "/media", "/mnt"};
     for (const char* root : roots) {
         DIR* d = ::opendir(root);
         if (!d) continue;
-        // /run/media/<user>/<label> or /media/<label>
         std::vector<std::string> level1;
         while (dirent* e = ::readdir(d)) {
             if (e->d_name[0] == '.') continue;
@@ -220,19 +233,19 @@ inline std::string find_sd_mount() {
         }
         ::closedir(d);
         for (auto& p : level1) {
-            if (dir_exists(p)) {
-                // if it looks like a mountpoint with subdirs (run/media/user/LABEL)
-                DIR* d2 = ::opendir(p.c_str());
-                if (!d2) continue;
-                bool has_sub = false;
-                while (dirent* e = ::readdir(d2)) {
-                    if (e->d_name[0] == '.') continue;
-                    std::string sub = p + "/" + e->d_name;
-                    if (dir_exists(sub)) { has_sub = true; return sub; }
-                }
-                ::closedir(d2);
-                if (!has_sub) return p; // /media/LABEL style
+            if (!dir_exists(p)) continue;
+            if (is_mountpoint(p)) return p; // /media/<label>, /run/media/<label>
+            // /run/media/<user>/<label>: one more level down.
+            DIR* d2 = ::opendir(p.c_str());
+            if (!d2) continue;
+            std::string found;
+            while (dirent* e = ::readdir(d2)) {
+                if (e->d_name[0] == '.') continue;
+                std::string sub = p + "/" + e->d_name;
+                if (dir_exists(sub) && is_mountpoint(sub)) { found = sub; break; }
             }
+            ::closedir(d2);
+            if (!found.empty()) return found;
         }
     }
     // fallback: parse /proc/mounts for mmcblk or removable sd
@@ -285,13 +298,25 @@ inline int wav_seconds(const std::string& path) {
             (static_cast<unsigned long long>(h[i + 7]) << 24);
         if (std::memcmp(h + i, "fmt ", 4) == 0 && i + 24 <= n) {
             channels = h[i + 10] | (h[i + 11] << 8);
-            rate = h[i + 12] | (h[i + 13] << 8) | (h[i + 14] << 16) | (h[i + 15] << 24);
+            const unsigned long long r64 =
+                static_cast<unsigned long long>(h[i + 12]) |
+                (static_cast<unsigned long long>(h[i + 13]) << 8) |
+                (static_cast<unsigned long long>(h[i + 14]) << 16) |
+                (static_cast<unsigned long long>(h[i + 15]) << 24);
+            // Reject absurd rates instead of overflowing int; wav_seconds()
+            // treats 0 as "not a parseable wav".
+            rate = r64 <= 1000000ull ? static_cast<int>(r64) : 0;
             bits = h[i + 22] | (h[i + 23] << 8);
         } else if (std::memcmp(h + i, "data", 4) == 0) {
             data = chunk;
             break;
         }
-        i += 8 + static_cast<std::size_t>(chunk) + (chunk & 1);
+        // Advance to the next chunk without overflowing size_t on a 32-bit
+        // box: a corrupt length (0xFFFFFFFx) used to wrap `i` and hang the
+        // browser in an endless loop. The chunk must fit in the header we read.
+        const std::size_t adv = 8 + static_cast<std::size_t>(chunk) + (chunk & 1);
+        if (adv > n - i) break;
+        i += adv;
     }
     if (channels <= 0 || rate <= 0 || bits <= 0 || data == 0) return 0;
     const unsigned long long bytes_per_sec =
@@ -352,6 +377,13 @@ inline bool have_tool(const char* name) {
     return ::access(b.c_str(), X_OK) == 0;
 }
 
+// Best-effort shell helper: the result is intentionally ignored, but naming it
+// keeps -Wunused-result quiet in the target build.
+inline void quiet_cmd(const char* cmd) {
+    const int rc = ::system(cmd);
+    (void)rc;
+}
+
 inline std::string next_take_path(const std::string& dir) {
     // Never overwrite a take, even if two recordings start in the same second.
     int n = 1;
@@ -400,7 +432,7 @@ inline void draw_save_menu(Canvas& c, int sel, const std::string& sd_info) {
     }
     const std::string info = sd_info.empty() ? "SD: NOT FOUND (WILL FALL BACK TO DISK)" : ("SD: " + sd_info);
     c.text(100, 330, info.c_str(), sd_info.empty() ? 2 : 6, 1);
-    c.text(100, 350, "FILES: WAV 44.1KHZ 16BIT STEREO", 2, 1);
+    c.text(100, 350, "FILES: WAV 44.1KHZ 16BIT MONO", 2, 1);
 
     c.rect(0, H - 16, W, 2, 5);
     c.text(8, H - 14, "UP/DOWN SELECT   ENTER CONFIRM   ESC BACK", 3, 1);
@@ -616,7 +648,7 @@ inline void draw_menu_screen_fb(ModeChoice& out_mode, SaveChoice& out_save,
                         const std::size_t n = std::strcspn(b, "\r\n");
                         if (n > 0 && n < sizeof(b)) branch.assign(b, n);
                     }
-                    std::fclose(bp);
+                    ::pclose(bp);
                 }
                 if (branch.empty()) branch = "main";
             }
@@ -650,12 +682,12 @@ inline void draw_menu_screen_fb(ModeChoice& out_mode, SaveChoice& out_save,
             fb.text(150, 170, line, 2, 1);
             fb.text(150, 250, "PRESS ANY KEY TO RETURN", 4, 1);
             fb.flush();
-            auto start = std::chrono::steady_clock::now();
+            auto pulled_at = std::chrono::steady_clock::now();
             while (!quit || !quit->load()) {
                 KeyEvent ev;
                 if (kr.poll(ev, 100) && ev.value == 1) break;
                 if (std::chrono::duration_cast<std::chrono::seconds>(
-                        std::chrono::steady_clock::now() - start).count() >= 10) break;
+                        std::chrono::steady_clock::now() - pulled_at).count() >= 10) break;
             }
             continue;
         }
@@ -811,16 +843,16 @@ inline int run_recorder(const std::string& base_dir, std::atomic<bool>* quit = n
     };
 
     // prepare capture mixer (best effort)
-    ::system("amixer -D default sset 'Capture' 100% cap >/dev/null 2>&1");
-    ::system("amixer -D default sset 'Mic' 100% cap >/dev/null 2>&1");
-    ::system("amixer -D default sset 'Mic Boost' 2 >/dev/null 2>&1");
-    ::system("amixer -D default sset 'Line' 100% cap >/dev/null 2>&1");
-    ::system("amixer -D default sset 'Input Source' 'Line' >/dev/null 2>&1");
+    quiet_cmd("amixer -D default sset 'Capture' 100% cap >/dev/null 2>&1");
+    quiet_cmd("amixer -D default sset 'Mic' 100% cap >/dev/null 2>&1");
+    quiet_cmd("amixer -D default sset 'Mic Boost' 2 >/dev/null 2>&1");
+    quiet_cmd("amixer -D default sset 'Line' 100% cap >/dev/null 2>&1");
+    quiet_cmd("amixer -D default sset 'Input Source' 'Line' >/dev/null 2>&1");
     // and make sure playback is audible when auditioning takes
-    ::system("amixer -D default sset 'Master' 100% unmute >/dev/null 2>&1");
-    ::system("amixer -D default sset 'PCM' 100% unmute >/dev/null 2>&1");
-    ::system("amixer -D default sset 'Headphone' 100% unmute >/dev/null 2>&1");
-    ::system("amixer -D default sset 'Speaker' 100% unmute >/dev/null 2>&1");
+    quiet_cmd("amixer -D default sset 'Master' 100% unmute >/dev/null 2>&1");
+    quiet_cmd("amixer -D default sset 'PCM' 100% unmute >/dev/null 2>&1");
+    quiet_cmd("amixer -D default sset 'Headphone' 100% unmute >/dev/null 2>&1");
+    quiet_cmd("amixer -D default sset 'Speaker' 100% unmute >/dev/null 2>&1");
 
     refresh_takes();
     current_file = next_take_path(dir);
@@ -853,7 +885,7 @@ inline int run_recorder(const std::string& base_dir, std::atomic<bool>* quit = n
 
             KeyEvent ev;
             bool redraw = false;
-            if (kr.poll(ev, 100) && ev.value != 2) {
+            if (kr.poll(ev, 100) && ev.value == 1) {
                 redraw = true;
                 const bool up = ev.code == KEY_UP || ev.code == KEY_KP8 ||
                                 ev.code == KEY_KP9 || ev.code == KEY_KPPLUS ||
@@ -935,7 +967,7 @@ inline int run_recorder(const std::string& base_dir, std::atomic<bool>* quit = n
 
         // ---- record screen ----
         KeyEvent ev;
-        if (kr.poll(ev, 100) && ev.value != 2) {
+        if (kr.poll(ev, 100) && ev.value == 1) {
             if (ev.code == KEY_ENTER || ev.code == KEY_KPENTER || ev.code == KEY_SPACE) {
                 if (!recording) start_rec();
                 else { stop_rec(); refresh_takes(); }

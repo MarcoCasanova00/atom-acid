@@ -125,10 +125,13 @@ discard).</p>
 <div class="note">For a brighter, squelchy TB bite, raise <b>CUT</b> and <b>RES</b> on PARAM.</div>
 
 <h2>5. MIDI import</h2>
-<p>Drop <code>.mid</code> files into <code>/var/lib/atom-acid/midi/</code>.
-On boot each file becomes <b>one full-length pattern</b> (A01, A02, …). The
-file's tempo, gate (note length), velocity, and slides (overlap or pitch-bend)
-are all captured. Remaining empty slots become generative patterns.</p>
+<p>Drop <code>.mid</code> files into <code>/var/lib/atom-acid/midi/</code> and
+choose <b>IMPORT MIDI</b> from the boot menu (the first boot imports them
+automatically). Each file becomes <b>one full-length pattern</b> (A01, A02, …).
+The file's tempo, gate (note length), velocity, and slides (overlap or
+pitch-bend) are all captured; running status is supported. Remaining empty
+slots become generative patterns. Once the bank file exists it is loaded
+<b>as-is</b> on later boots, so keypad edits survive a reboot.</p>
 
 <h2>6. The generative bank</h2>
 <table>

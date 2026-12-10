@@ -63,28 +63,48 @@ inline bool parse(const std::uint8_t* d, std::size_t len,
         if (p + 8 > len) return false;
         if (d[p] != 'M' || d[p + 1] != 'T' || d[p + 2] != 'r' ||
             d[p + 3] != 'k') return false;
-        const std::uint32_t trk_len = (d[p + 4] << 24) | (d[p + 5] << 16) |
-                                      (d[p + 6] << 8) | d[p + 7];
+        const std::uint32_t trk_len =
+            (static_cast<std::uint32_t>(d[p + 4]) << 24) |
+            (static_cast<std::uint32_t>(d[p + 5]) << 16) |
+            (static_cast<std::uint32_t>(d[p + 6]) << 8) |
+            static_cast<std::uint32_t>(d[p + 7]);
         p += 8;
         if (p + trk_len > len) return false;
         const std::uint8_t* end = d + p + trk_len;
         double abs_ticks = 0;
         struct Open { int pitch; double start; int vel; };
         std::vector<Open> open;
+        // SMF running status: after a channel message, later events may omit
+        // the status byte and send only the data bytes. Most DAW exports use
+        // this, so without it the whole file failed to parse.
+        std::uint8_t running = 0;
         while (p < static_cast<std::size_t>(end - d)) {
             std::size_t q = p;
             abs_ticks += read_vlq(d, static_cast<std::size_t>(end - d), q);
             p = q;
             if (p >= static_cast<std::size_t>(end - d)) break;
-            const std::uint8_t st = d[p++];
+            std::uint8_t st;
+            if (d[p] & 0x80) {
+                st = d[p++];
+                if (st < 0xF0) running = st; // remember channel status
+            } else {
+                // No status byte: reuse the last channel status; d[p] is the
+                // first data byte (do not consume it here).
+                if (running == 0) return false;
+                st = running;
+            }
             if (st == 0xFF) { // meta event
+                running = 0; // meta cancels running status
                 if (p >= static_cast<std::size_t>(end - d)) break;
                 const std::uint8_t mtype = d[p++];
                 std::size_t mq = p;
                 const std::uint32_t mlen =
                     read_vlq(d, static_cast<std::size_t>(end - d), mq);
                 // Tempo (0x51): 3 bytes, microseconds per quarter note.
-                if (mtype == 0x51 && mlen >= 3 && tempo_bpm) {
+                // Guard the payload: a truncated/corrupt file must never read
+                // past the track (or file) end.
+                if (mtype == 0x51 && mlen >= 3 && tempo_bpm &&
+                    mq + 2 < static_cast<std::size_t>(end - d)) {
                     const std::uint32_t us =
                         (static_cast<std::uint32_t>(d[mq]) << 16) |
                         (static_cast<std::uint32_t>(d[mq + 1]) << 8) |
@@ -94,14 +114,17 @@ inline bool parse(const std::uint8_t* d, std::size_t len,
                 p = mq + mlen;
                 if (p > static_cast<std::size_t>(end - d)) return false;
             } else if (st == 0xF0 || st == 0xF7) { // sysex
+                running = 0; // sysex cancels running status
                 std::size_t mq = p;
                 const std::uint32_t slen =
                     read_vlq(d, static_cast<std::size_t>(end - d), mq);
                 p = mq + slen;
                 if (p > static_cast<std::size_t>(end - d)) return false;
             } else {
-                const int hi = st >> 4, lo = st & 0x0F;
-                if (lo == 0xF) {
+                const int hi = st >> 4;
+                if (st >= 0xF0) {
+                    // System common/realtime message (not normally in an SMF):
+                    // skip its length/data so the track stays in sync.
                     std::size_t mq = p;
                     read_vlq(d, static_cast<std::size_t>(end - d), mq);
                     p = mq;

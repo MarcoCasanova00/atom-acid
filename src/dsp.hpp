@@ -342,13 +342,20 @@ struct Voice {
         if (siren_range_st > 0.05f) {
             siren_phase += siren_rate_hz * inv_sr_;
             if (siren_phase >= 1.0f) siren_phase -= 1.0f;
-            // Triangle in [-1, 1].
-            float tri = siren_phase < 0.5f ? 4.0f * siren_phase - 1.0f
-                                           : 3.0f - 4.0f * siren_phase;
-            siren_mult = std::pow(2.0f, (tri * siren_range_st * 0.5f) / 12.0f);
+            // The LFO is very slow (0.1-4 Hz); recompute the expensive
+            // pitch ratio at control rate (every 64 samples) instead of
+            // calling std::pow() for every output sample.
+            if ((siren_ctr_++ & 63) == 0) {
+                // Triangle in [-1, 1].
+                const float tri = siren_phase < 0.5f ? 4.0f * siren_phase - 1.0f
+                                                     : 3.0f - 4.0f * siren_phase;
+                siren_mult_ = std::pow(2.0f, (tri * siren_range_st * 0.5f) / 12.0f);
+            }
+            siren_mult = siren_mult_;
         }
         // Carnac-style drift: two slow random walks on pitch (a few cents) to
-        // de-flatten the tone.
+        // de-flatten the tone. 512 is a multiple of the filter's 8-sample
+        // control rate, so both can share the counter.
         if ((ctl_++ & 511) == 0) {
             const float g = 0.9992f;
             drift1_ = g * drift1_ + (rng_next() - 0.5f) * 0.0006f;
@@ -442,6 +449,8 @@ private:
     float phase_d = 0.0f;
     float drive_norm_ = 1.0f;
     std::uint32_t ctl_ = 0;
+    std::uint32_t siren_ctr_ = 0;
+    float siren_mult_ = 1.0f;
     float tone_lp_ = 0.0f;
     float tone_coeff_ = 0.12f;
     // Small xorshift for the analog drift noise.

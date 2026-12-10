@@ -26,6 +26,7 @@
 #include <thread>
 #include <vector>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #ifdef USE_ALSA
 #include <alsa/asoundlib.h>
@@ -241,10 +242,15 @@ constexpr long long kClockTimeoutMs = 700;
     }
 
     // STEP page: keep a valid pad selected (defaults to the playing step).
-    if (page == 1 && rt.sel_pad.load() < 0) {
+    // Clamp when the pattern shrank (e.g. switching from a 128-step MIDI line
+    // to a 15-step one) so accent/slide/rest edits cannot touch hidden steps.
+    if (page == 1) {
         std::lock_guard<std::mutex> lock(rt.mu);
-        rt.sel_pad.store(rt.seq.current_step());
-        rt.step_count.store(rt.seq.length());
+        const int len = std::max(1, rt.seq.length());
+        const int sp = rt.sel_pad.load();
+        if (sp < 0 || sp >= len)
+            rt.sel_pad.store(std::min(rt.seq.current_step(), len - 1));
+        rt.step_count.store(len);
     }
 
     // inc/dec: what they adjust depends on the active page.
@@ -395,6 +401,9 @@ constexpr long long kClockTimeoutMs = 700;
 }
 
 [[maybe_unused]] void adjust_param(Runtime& rt, int dir) {
+    // Hold the same lock the audio thread uses while it copies the knobs into
+    // the voice, so a knob turn can never tear a parameter mid-update.
+    std::lock_guard<std::mutex> lock(rt.mu);
     auto& k = rt.seq.knobs;
     switch (rt.selected.load()) {
     case 0: k.cutoff = std::clamp(k.cutoff + dir * 100.0f, 200.0f, 8000.0f); break;
@@ -406,7 +415,6 @@ constexpr long long kClockTimeoutMs = 700;
     case 6: rt.seq.transpose_semi = std::clamp(rt.seq.transpose_semi + dir, -12, 12); break;
     default: return;
     }
-    std::lock_guard<std::mutex> lock(rt.mu);
     rt.seq.apply_knobs(rt.voice);
 }
 
@@ -492,7 +500,11 @@ std::string bank_path() {
 [[maybe_unused]] bool save_bank(Runtime& rt) {
     std::lock_guard<std::mutex> lock(rt.mu);
     const std::string path = bank_path();
-    std::FILE* f = std::fopen(path.c_str(), "w");
+    // Write to a sibling temp file and rename it into place. The box is an
+    // instrument that gets switched off at the wall; a partial overwrite of
+    // patterns.dat would lose the whole live set, while rename() is atomic.
+    const std::string tmp = path + ".tmp";
+    std::FILE* f = std::fopen(tmp.c_str(), "w");
     if (!f) return false;
     std::fprintf(f, "ATOMACID 2\nbanks %d\nslots %d\nnpat %d\n"
                     "ppqn %d\nmode %d\nbpm %.1f\nselpat %d\nlegato %d\nnotein %d\n",
@@ -523,7 +535,22 @@ std::string bank_path() {
                          st.velocity, st.gate);
         }
     }
-    std::fclose(f);
+    // Make sure the bytes really reached the card before replacing the old
+    // file; then rename() swaps it in atomically.
+    if (std::fflush(f) != 0 || std::ferror(f)) {
+        std::fclose(f);
+        ::unlink(tmp.c_str());
+        return false;
+    }
+    ::fsync(::fileno(f));
+    if (std::fclose(f) != 0) {
+        ::unlink(tmp.c_str());
+        return false;
+    }
+    if (::rename(tmp.c_str(), path.c_str()) != 0) {
+        ::unlink(tmp.c_str());
+        return false;
+    }
     return true;
 }
 
@@ -570,12 +597,22 @@ std::string bank_path() {
         } else if (!std::strcmp(key, "knob")) {
             char name[32];
             double v;
-            if (std::sscanf(line, "%*s %31s %lf", name, &v) == 2) {
-                if (!std::strcmp(name, "cutoff")) rt.seq.knobs.cutoff = static_cast<float>(v);
-                else if (!std::strcmp(name, "resonance")) rt.seq.knobs.resonance = static_cast<float>(v);
-                else if (!std::strcmp(name, "decay")) rt.seq.knobs.decay = static_cast<float>(v);
-                else if (!std::strcmp(name, "drive")) rt.seq.knobs.drive = static_cast<float>(v);
-                else if (!std::strcmp(name, "accent")) rt.seq.knobs.accent = static_cast<float>(v);
+            // Ignore NaN/inf and clamp to the same ranges the knobs (and the
+            // ATOM_* env overlays) use, so a damaged patterns.dat cannot
+            // poison the DSP with an out-of-range filter value.
+            if (std::sscanf(line, "%*s %31s %lf", name, &v) == 2 &&
+                std::isfinite(v)) {
+                const float fv = static_cast<float>(v);
+                if (!std::strcmp(name, "cutoff"))
+                    rt.seq.knobs.cutoff = std::clamp(fv, 100.0f, 8000.0f);
+                else if (!std::strcmp(name, "resonance"))
+                    rt.seq.knobs.resonance = std::clamp(fv, 0.0f, 1.0f);
+                else if (!std::strcmp(name, "decay"))
+                    rt.seq.knobs.decay = std::clamp(fv, 0.1f, 10.0f);
+                else if (!std::strcmp(name, "drive"))
+                    rt.seq.knobs.drive = std::clamp(fv, 0.5f, 3.0f);
+                else if (!std::strcmp(name, "accent"))
+                    rt.seq.knobs.accent = std::clamp(fv, 0.0f, 1.0f);
             }
         } else if (!std::strcmp(key, "pat")) {
             int p;
@@ -658,6 +695,7 @@ struct AlsaAudio {
     int rate = 48000;
     int period_ = 1024;
     bool s32_ = true;
+    int applied_depth_ = -1; // last reverb depth pushed to fx.rev_mix
 
     bool open() {
         // Talk to the hardware directly when possible: the "default" device on
@@ -701,9 +739,14 @@ struct AlsaAudio {
 
     template <typename Sample>
     void render(Runtime& rt, std::vector<Sample>& buf, float scale) {
-        // Apply keypad-selected reverb depth (00 key) to the FX bus.
+        // Apply keypad-selected reverb depth (00 key) only when it changes, so
+        // an ATOM_REVERB env override is not silently overwritten every period.
         const float revm[3] = {0.26f, 0.38f, 0.52f};
-        rt.fx.rev_mix = revm[std::clamp(rt.rev_depth.load(), 0, 2)];
+        const int depth = std::clamp(rt.rev_depth.load(), 0, 2);
+        if (depth != applied_depth_) {
+            rt.fx.rev_mix = revm[depth];
+            applied_depth_ = depth;
+        }
         float peak = 0.0f;
         for (int i = 0; i < period_; ++i) {
             const float s = std::clamp(rt.fx.next(rt.voice.next()), -1.0f, 1.0f);
@@ -1085,19 +1128,23 @@ int run_import_menu(Runtime& rt, std::atomic<bool>* quit) {
                 const std::size_t n = std::strcspn(b, "\r\n");
                 if (n > 0 && n < sizeof(b)) branch.assign(b, n);
             }
-            std::fclose(bp);
+            ::pclose(bp); // must reap a popen() child, never fclose()
         }
         if (branch.empty()) branch = "main";
     }
+    // Read the remote tip WITHOUT fetching. A `git fetch --depth=1` writes a
+    // shallow graft into .git/shallow, which can make the next `git pull
+    // --ff-only` look divergent (and once did). ls-remote is lighter and
+    // leaves the local repository untouched.
     const std::string cmd =
-        "(cd '" + dir + "' && git fetch -q --depth=1 origin '" + branch +
-        "' >/dev/null 2>&1 && git rev-parse --short=8 origin/'" + branch +
+        "(cd '" + dir + "' && git ls-remote --heads origin '" + branch +
         "') 2>/dev/null";
     FILE* p = ::popen(cmd.c_str(), "r");
-    char hash[32] = {0};
+    char hash[128] = {0};
     if (p && std::fgets(hash, sizeof(hash), p)) {
-        const std::size_t n = std::strcspn(hash, "\r\n");
-        std::memcpy(rt.update_hash, hash, std::min<std::size_t>(n, 8));
+        // First field is the remote commit; keep its first 8 hex chars.
+        std::memcpy(rt.update_hash, hash, std::min<std::size_t>(
+            std::strcspn(hash, " \t\r\n"), 8));
     }
     if (p) ::pclose(p);
     if (!rt.update_hash[0]) {
@@ -1109,8 +1156,8 @@ int run_import_menu(Runtime& rt, std::atomic<bool>* quit) {
     FILE* q = ::popen(local_cmd.c_str(), "r");
     char cur[32] = {0};
     if (q) {
-        std::fgets(cur, sizeof(cur), q);
-        std::fclose(q);
+        if (!std::fgets(cur, sizeof(cur), q)) cur[0] = 0;
+        ::pclose(q);
     }
     if (!cur[0]) {
         rt.update_state.store(1);
@@ -1141,6 +1188,8 @@ int run_target(Runtime& rt) {
         rt.fx.configure();
         rt.seq.apply_knobs(rt.voice);
     }
+    // Keep an ATOM_REVERB override until the performer actually cycles depth.
+    audio.applied_depth_ = rt.rev_depth.load();
     {
         std::lock_guard<std::mutex> lock(rt.mu);
         ViewState vs;
@@ -1194,9 +1243,13 @@ int run_target(Runtime& rt) {
             // Snapshot under the lock, then draw outside it. Holding the audio
             // mutex through a full-screen redraw used to stall the synth.
             Sequencer snap;
+            int mod_rate = 0;
+            float mod_amount = 0.0f;
             {
                 std::lock_guard<std::mutex> lock(rt.mu);
                 snap = rt.seq;
+                mod_rate = rt.voice.mod_rate;
+                mod_amount = rt.voice.mod_amount;
             }
             ViewState vs;
             vs.page = rt.page.load();
@@ -1205,8 +1258,8 @@ int run_target(Runtime& rt) {
             vs.bpm = rt.bpm.load();
             vs.set_bpm = rt.base_bpm.load();
             vs.step_count = snap.length();
-            vs.mod_rate = rt.voice.mod_rate;
-            vs.mod_amount = static_cast<int>(rt.voice.mod_amount * 100.0f);
+            vs.mod_rate = mod_rate;
+            vs.mod_amount = static_cast<int>(mod_amount * 100.0f);
             vs.update_state = rt.update_state.load();
             fill_clock_view(rt, vs);
             const auto t_draw0 = std::chrono::steady_clock::now();
@@ -1296,23 +1349,21 @@ void on_signal(int) {
 int main(int argc, char** argv) {
 #ifdef USE_ALSA
     Runtime rt;
-    load_bank(rt);
-    // The MIDI folder is the source of truth: when it has files, rebuild the
-    // bank from them fresh each boot so every file is ONE full-length pattern
-    // and no stale fragments from older builds accumulate. With no midi files
-    // we keep whatever bank was saved.
+    const bool had_bank = load_bank(rt);
+    // Import the MIDI folder only when there is no saved bank yet (first boot
+    // or a factory reset). Rebuilding it on every boot used to throw away all
+    // keypad edits and `*` rolls whenever the folder held files — and the
+    // installer always seeds that folder. New .mid files can still be brought
+    // in any time from the boot menu's IMPORT MIDI entry.
     int n_imp = 0;
-    if (has_midi_files(midi_dir())) {
+    if (!had_bank && has_midi_files(midi_dir())) {
         rt.seq.clear_bank();
-        n_imp = import_midi_dir(rt.seq);
-        if (n_imp > 0) save_bank(rt);
-    } else {
         n_imp = import_midi_dir(rt.seq);
         if (n_imp > 0) save_bank(rt);
     }
     // Fill the remaining slots with genre acid riffs (hardtekk/tekno/tribe/
     // mental) so the whole bank is playable, not just the imported MIDI.
-    const int n_gen = populate_genre_bank(rt.seq, n_imp);
+    const int n_gen = populate_genre_bank(rt.seq, 0);
     if (n_gen > 0) save_bank(rt);
     // Play imported songs at their own tempo, not the box's default.
     if (n_imp > 0 && import_bpm_override() && rt.seq.import_tempo > 0.0f)
