@@ -200,7 +200,8 @@ by accident); `/` generates the 5-part arc.
 
 The boot menu's **GROOVEBOX** entry starts a second instrument: a 16-step,
 8-track pattern machine — **KICK SNARE CLAP CHAT OHAT PERC BASS LEAD** — with
-the **authentic MC-303 drum kit** (34 real ROM samples, shipped as
+the **authentic MC-303 drum kit** (108 real ROM samples across kicks, snares,
+claps, hats, open hats and percussion — shipped as
 `data/drumkit.bin`) and two synth voices from the same engine as the acid box.
 
 It has its own identity, instantly distinguishable from the amber acid box:
@@ -416,7 +417,7 @@ synth fallback, generator, transport, bank round-trip, page renders).
 
 ## Credits / sources
 
-- **MC-303 drum kit**: the 34 sample hits are authentic Roland MC-303 ROM
+- **MC-303 drum kit**: the 108 sample hits are authentic Roland MC-303 ROM
   sounds, recorded from the hardware and shared in the Internet Archive's
   *drum-machines-collection* (Roland MC-303.zip). Curated and converted by
   `tools/make_drumkit.py` — suitable for personal use; not for commercial

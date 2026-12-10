@@ -16,6 +16,7 @@
 #include <string>
 #include <vector>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include "ui.hpp"   // kBit1PaletteCount for the palette clamp
 
@@ -122,6 +123,7 @@ struct DrumKit {
     struct Sound {
         std::string name;
         std::int32_t off = 0, frames = 0, rate = 44100;
+        int role = GB_PERC;   // 0 KICK .. 5 PERC
     };
     bool loaded() const { return loaded_; }
     int sound_count() const { return loaded_ ? static_cast<int>(sounds_.size()) : 0; }
@@ -131,6 +133,12 @@ struct DrumKit {
         static const char* synth[6] = {"SYN KICK", "SYN SNARE", "SYN CLAP",
                                        "SYN CHAT", "SYN OHAT", "SYN PERC"};
         return synth[std::clamp(i, 0, 5)];
+    }
+    // First kit sound of a drum track's role (e.g. default KICK).
+    // Returns -1 when the kit is not loaded (the caller then uses synth).
+    int default_sound(int track) const {
+        if (!loaded_ || track < 0 || track >= kGBDrums) return -1;
+        return first_idx_[track];
     }
 
     // path: binary kit file; empty = default lookup list.
@@ -239,7 +247,8 @@ private:
         }
         std::vector<Sound> tmp;
         tmp.reserve(count);
-        char hdr[60];
+        // 64-byte record: 48s name + III off/frames/rate + B role + 3 pad.
+        char hdr[64];
         for (std::uint32_t i = 0; i < count; ++i) {
             if (std::fread(hdr, 1, sizeof(hdr), f) != sizeof(hdr)) {
                 std::fclose(f);
@@ -253,6 +262,7 @@ private:
             std::memcpy(&s.off, hdr + 48, 4);
             std::memcpy(&s.frames, hdr + 52, 4);
             std::memcpy(&s.rate, hdr + 56, 4);
+            s.role = std::clamp(static_cast<int>(hdr[60]), 0, kGBDrums - 1);
             if (s.frames <= 0 || s.off < 0) {
                 std::fclose(f);
                 return false;
@@ -266,7 +276,6 @@ private:
             const long need = static_cast<long>(s.off) + s.frames * 2L;
             if (need > fsize) { std::fclose(f); return false; }
         }
-        pcm_.resize(static_cast<std::size_t>(fsize) - 0);
         // Read only up to the last needed sample (the header is tiny).
         long end = 0;
         for (const auto& s : tmp)
@@ -279,6 +288,12 @@ private:
         }
         std::fclose(f);
         sounds_ = std::move(tmp);
+        for (int r = 0; r < kGBDrums; ++r) first_idx_[r] = -1;
+        for (std::size_t i = 0; i < sounds_.size(); ++i) {
+            const int r = sounds_[i].role;
+            if (r >= 0 && r < kGBDrums && first_idx_[r] < 0)
+                first_idx_[r] = static_cast<int>(i);
+        }
         std::fprintf(stderr, "[groove] drum kit: %s (%zu sounds)\n",
                      path, sounds_.size());
         return true;
@@ -361,6 +376,7 @@ private:
     std::vector<std::int16_t> pcm_;
     std::vector<Sound> sounds_;
     GBVoice voices_[kGBDrums];
+    int first_idx_[kGBDrums] = {-1, -1, -1, -1, -1, -1};
     float gain_[kGBDrums] = {0.9f, 0.85f, 0.85f, 0.7f, 0.75f, 0.8f};
     float sr_ = 44100.0f;
     bool loaded_ = false;
@@ -526,6 +542,9 @@ inline bool save_groove_bank(const GrooveState& gs) {
     std::fprintf(f, "A %d\n", gs.palette);
     std::fprintf(f, "C %d %d %d\n", gs.curPat, gs.curTrack, gs.curStep);
     if (std::fflush(f) != 0 || std::ferror(f)) { std::fclose(f); return false; }
+    // Make the rename durable against power cuts, like the acid bank.
+    const int fd = ::fileno(f);
+    if (fd >= 0) ::fsync(fd);
     std::fclose(f);
     return std::rename(tmp.c_str(), path.c_str()) == 0;
 }

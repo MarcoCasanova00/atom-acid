@@ -229,7 +229,7 @@ def build(workdir):
     story.append(P("Pages", "h2"))
     story.append(kv_table([
         ("PATTERN", "8×16 1-bit grid; velocity = dither density; level tick under each drum."),
-        ("TRACK", "Per-track sound choice (34 kit sounds / 4 bass + 4 lead programs), tune, mute."),
+        ("TRACK", "Per-track sound choice (108 kit sounds / 4 bass + 4 lead programs), tune, mute."),
         ("SOUND", "Sound/level parameter rows plus the COLORS palette row."),
         ("MIXER", "1-bit faders per track + master + FX send, with peak markers."),
     ]))

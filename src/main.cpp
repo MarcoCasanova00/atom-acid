@@ -163,13 +163,6 @@ inline void groove_step(const GrooveState& gs, DrumKit& kit, Voice& bass,
     }
 }
 
-inline void groove_clock_pulse(Runtime& rt) {
-    std::lock_guard<std::mutex> lock(rt.mu);
-    rt.gst.clock(rt.ppqn.load(), [&](int s) {
-        groove_step(rt.gst, rt.kit, rt.gbass, rt.glead, s);
-    });
-}
-
 inline void groove_stop_all(Runtime& rt) {
     std::lock_guard<std::mutex> lock(rt.mu);
     rt.gst.stop();
@@ -475,7 +468,10 @@ constexpr long long kClockTimeoutMs = 700;
         // TRACK: cursor = track; +/- cycles its sound, 0 toggles mute.
         std::lock_guard<std::mutex> lock(rt.mu);
         const int ps = rt.pat_set.exchange(-1);
-        if (ps >= 0) rt.gst.curTrack = ps;
+        if (ps >= 0) {
+            rt.gst.curTrack = ps;
+            rt.selected.store(ps); // keep the cursor in sync
+        }
         rt.gst.curTrack = std::clamp(rt.selected.load(), 0, kGBTracks - 1);
         if (dir != 0) {
             const int t = rt.gst.curTrack;
@@ -507,11 +503,13 @@ constexpr long long kClockTimeoutMs = 700;
             if (t == GB_BASS) apply_gb_program(rt.gbass, GB_BASS, rt.gst.sound[t]);
             else if (t == GB_LEAD) apply_gb_program(rt.glead, GB_LEAD, rt.gst.sound[t]);
         } else if (t < kGBDrums) {
-            if (row == 1 && (dir != 0 || resetCmd))
-                rt.gst.tune[t] = std::clamp(rt.gst.tune[t] + dir, -24, 24);
-            else if (row == 2 && (dir != 0 || resetCmd))
+            if (row == 1) {
+                if (resetCmd) rt.gst.tune[t] = 0;
+                else if (dir != 0) rt.gst.tune[t] = std::clamp(rt.gst.tune[t] + dir, -24, 24);
+            } else if (row == 2 && (dir != 0 || resetCmd)) {
                 rt.gst.level[t] = std::clamp(
                     resetCmd ? 0.85f : rt.gst.level[t] + dir * 0.05f, 0.0f, 1.5f);
+            }
         } else if (row == 4 && (dir != 0 || resetCmd)) {
             rt.gst.level[t] = std::clamp(
                 resetCmd ? 0.8f : rt.gst.level[t] + dir * 0.05f, 0.0f, 1.5f);
@@ -987,10 +985,13 @@ struct AlsaAudio {
     template <typename Sample>
     void render_groove(Runtime& rt, std::vector<Sample>& buf, float scale) {
         float echo_mix = 0.0f, rev_mix = 0.0f, master = 0.95f;
+        float bass_gain = 0.85f, lead_gain = 0.80f;
         {
             std::lock_guard<std::mutex> lock(rt.mu);
             rt.kit.apply_gains(rt.gst.level, rt.gst.mute);
             master = rt.gst.master;
+            bass_gain = rt.gst.level[GB_BASS];
+            lead_gain = rt.gst.level[GB_LEAD];
             echo_mix = rt.fx.echo_mix * rt.gst.fxSend;
             rev_mix = rt.fx.rev_mix * rt.gst.fxSend;
         }
@@ -999,8 +1000,8 @@ struct AlsaAudio {
         float peak = 0.0f;
         for (int i = 0; i < period_; ++i) {
             const float d = rt.kit.next();
-            const float b = rt.gbass.next() * rt.gst.level[GB_BASS];
-            const float l = rt.glead.next() * rt.gst.level[GB_LEAD];
+            const float b = rt.gbass.next() * bass_gain;
+            const float l = rt.glead.next() * lead_gain;
             const float mix = std::clamp((d + b + l) * master, -1.5f, 1.5f);
             const float s = std::clamp(rt.fx.next(mix), -1.0f, 1.0f);
             peak = std::max(peak, std::abs(s));
@@ -1170,6 +1171,10 @@ void run_midi_groove(Runtime& rt) {
                 const int note = ev->data.note.note;
                 const int vel = ev->data.note.velocity;
                 std::lock_guard<std::mutex> lock(rt.mu);
+                if (!rt.note_in.load()) {
+                    if (!held_notes.empty()) release_all_notes();
+                    break;
+                }
                 if (vel > 0) {
                     const bool legato = !held_notes.empty();
                     auto it = std::find(held_notes.begin(), held_notes.end(), note);
@@ -1189,6 +1194,10 @@ void run_midi_groove(Runtime& rt) {
             case SND_SEQ_EVENT_NOTEOFF: {
                 const int note = ev->data.note.note;
                 std::lock_guard<std::mutex> lock(rt.mu);
+                if (!rt.note_in.load()) {
+                    if (!held_notes.empty()) release_all_notes();
+                    break;
+                }
                 release_note(note);
                 rt.last_midi_ms.store(now_ms());
                 break;
@@ -1774,6 +1783,12 @@ int run_groove_target(Runtime& rt) {
     const bool had_bank = load_groove_bank(rt.gst);
     if (!had_bank) {
         populate_groove_bank(rt.gst, rt.gen_seed.load());
+        // Fresh bank: give each drum track its role's first kit sound (e.g.
+        // KICK=606 BD, SNARE=808 SD, …) instead of all pointing at sound 0.
+        for (int t = 0; t < kGBDrums; ++t) {
+            const int d = rt.kit.default_sound(t);
+            if (d >= 0) rt.gst.sound[t] = d;
+        }
         save_groove_bank(rt.gst);
     }
     {

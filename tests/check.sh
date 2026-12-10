@@ -195,7 +195,16 @@ using namespace acid;
 int main() {
     // drum kit load + playback
     DrumKit kit;
-    assert(kit.load("data/drumkit.bin") && kit.sound_count() == 34);
+    assert(kit.load("data/drumkit.bin") && kit.sound_count() == 108);
+    // per-role defaults exist, are distinct and in range
+    for (int t = 0; t < kGBDrums; ++t) {
+        const int d = kit.default_sound(t);
+        assert(d >= 0 && d < kit.sound_count());
+        for (int u = t + 1; u < kGBDrums; ++u)
+            assert(d != kit.default_sound(u));
+    }
+    assert(kit.default_sound(GB_KICK) == 0);
+    assert(kit.default_sound(GB_SNARE) == 12);
     kit.set_rate(48000);
     float peak = 0.0f;
     for (int i = 0; i < 48000; ++i) {
