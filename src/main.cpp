@@ -131,6 +131,10 @@ long long now_ms() {
 // Apply a bass/lead preset program to a Voice.
 inline void apply_gb_program(Voice& v, int which, int idx) {
     const GBProgram& pr = gb_program(which, idx);
+    v.use_wav = pr.waveA >= 0;
+    v.wav_a = pr.waveA >= 0 ? pr.waveA : 0;
+    v.wav_b = pr.waveB >= 0 ? pr.waveB : 0;
+    v.wav_morph = pr.waveMorph;
     v.square_mix = pr.square;
     v.tri_mix = pr.tri;
     v.sub_mix = pr.sub;
@@ -143,22 +147,57 @@ inline void apply_gb_program(Voice& v, int which, int idx) {
     v.configure();
 }
 
-// Fire the step's events into the kit and the bass/lead voices. Called under
-// rt.mu from either the internal ticker or the external MIDI clock.
-inline void groove_step(const GrooveState& gs, DrumKit& kit, Voice& bass,
-                        Voice& lead, int step) {
-    for (int t = 0; t < kGBTracks; ++t) {
-        if (gs.mute[t]) continue;
-        const auto& st = gs.pats[gs.pattern_of()][t][step % kGBSteps];
-        if (!st.on) continue;
-        const float vel = static_cast<float>(st.vel) / 127.0f;
-        const bool accent = st.vel >= 112;
-        if (t < kGBDrums) {
-            kit.trigger(t, gs.sound[t], gs.tune[t], vel);
-        } else if (t == GB_BASS) {
-            bass.note_on(st.note, false, accent, vel);
-        } else {
-            lead.note_on(st.note, false, accent, vel);
+// Number of sub-hits of a ratcheted step that fall on or before tick t
+// (t in 0..tps).
+// (defined in groove.hpp)
+
+// Fire the current step (called every clock pulse). Chance and ratchet are
+// per drum-track step properties; the bass/lead always sound on the step
+// head, and only when the step is not skipped.
+inline void groove_pulse(Runtime& rt) {
+    GrooveState& gs = rt.gst;
+    const int step = gs.current_step();
+    const int tps = std::max(1, gs.ticks_per_step(rt.ppqn.load()));
+    const int tick = gs.step_tick_;
+
+    if (tick == 0) {
+        // Decide the per-track chance for this step deterministically.
+        for (int t = 0; t < kGBDrums; ++t) {
+            const auto& st = gs.pats[gs.pattern_of()][t][step];
+            std::uint32_t h = static_cast<std::uint32_t>(
+                gs.pattern_of() * 131 + step * 17 + gs.loop_ * 7) ^
+                0x9E3779B9u;
+            h ^= h >> 13; h *= 0x85EBCA6Bu; h ^= h >> 16;
+            gs.skip_[t] = (h % 100) >= st.chance;
+        }
+        // Drum hits (ratchet 1) + melodic notes on the step head.
+        for (int t = 0; t < kGBTracks; ++t) {
+            if (gs.mute[t]) continue;
+            const auto& st = gs.pats[gs.pattern_of()][t][step];
+            if (!st.on) continue;
+            const float vel = static_cast<float>(st.vel) / 127.0f;
+            const bool accent = st.vel >= 112;
+            if (t < kGBDrums) {
+                if (!gs.skip_[t] && st.ratchet == 1)
+                    rt.kit.trigger(t, gs.sound[t], gs.tune[t], vel);
+            } else if (t == GB_BASS) {
+                rt.gbass.note_on(st.note, false, accent, vel);
+            } else {
+                rt.glead.note_on(st.note, false, accent, vel);
+            }
+        }
+        return;
+    }
+    // Ratcheted drum tracks: extra sub-hits later in the step.
+    for (int t = 0; t < kGBDrums; ++t) {
+        if (gs.mute[t] || gs.skip_[t]) continue;
+        const auto& st = gs.pats[gs.pattern_of()][t][step];
+        if (!st.on || st.ratchet <= 1) continue;
+        const int before = gb_ratchet_count(st.ratchet, tick - 1, tps);
+        const int now = gb_ratchet_count(st.ratchet, tick, tps);
+        if (now > before) {
+            const float vel = static_cast<float>(st.vel) / 127.0f;
+            rt.kit.trigger(t, gs.sound[t], gs.tune[t], vel);
         }
     }
 }
@@ -378,6 +417,7 @@ constexpr long long kClockTimeoutMs = 700;
 }
 
 // ---- groovebox UI handler ----
+[[maybe_unused]] void handle_groove_tools(Runtime& rt);
 [[maybe_unused]] void handle_groove_ui(Runtime& rt) {
     const int page = rt.page.load();
 
@@ -393,7 +433,7 @@ constexpr long long kClockTimeoutMs = 700;
                     rt.gst.arm_start();
                 } else {
                     rt.gst.start();
-                    groove_step(rt.gst, rt.kit, rt.gbass, rt.glead, 0);
+                    groove_pulse(rt);
                 }
             } else {
                 rt.gst.stop();
@@ -446,6 +486,11 @@ constexpr long long kClockTimeoutMs = 700;
     const int dir = n - d;
     const bool resetCmd = rt.cmd_rst.exchange(false);
 
+    if (page == 4) {
+        handle_groove_tools(rt);
+        return;
+    }
+
     if (page == 0) {
         // PATTERN: cursor = (track, step); +/- toggles the step, 0 clears.
         std::lock_guard<std::mutex> lock(rt.mu);
@@ -477,7 +522,7 @@ constexpr long long kClockTimeoutMs = 700;
             const int t = rt.gst.curTrack;
             const int cnt = t < kGBDrums
                 ? std::max(1, rt.kit.sound_count())
-                : 4;
+                : gb_program_count(t);
             rt.gst.sound[t] = (rt.gst.sound[t] + dir + cnt) % cnt;
             if (t == GB_BASS) apply_gb_program(rt.gbass, GB_BASS, rt.gst.sound[t]);
             else if (t == GB_LEAD) apply_gb_program(rt.glead, GB_LEAD, rt.gst.sound[t]);
@@ -498,7 +543,9 @@ constexpr long long kClockTimeoutMs = 700;
                 rt.gst.palette = (rt.gst.palette + dir + kBit1PaletteCount) %
                                  kBit1PaletteCount;
         } else if (row == 0 && dir != 0) {
-            const int cnt = (t < kGBDrums) ? std::max(1, rt.kit.sound_count()) : 4;
+            const int cnt = (t < kGBDrums)
+                ? std::max(1, rt.kit.sound_count())
+                : gb_program_count(t);
             rt.gst.sound[t] = (rt.gst.sound[t] + dir + cnt) % cnt;
             if (t == GB_BASS) apply_gb_program(rt.gbass, GB_BASS, rt.gst.sound[t]);
             else if (t == GB_LEAD) apply_gb_program(rt.glead, GB_LEAD, rt.gst.sound[t]);
@@ -537,6 +584,39 @@ constexpr long long kClockTimeoutMs = 700;
             else if (col == kGBTracks) rt.gst.master = 0.95f;
             else rt.gst.fxSend = 0.30f;
         }
+    }
+}
+
+// TOOLS page (4): per-step ratchet/chance for the cursor drum cell + swing.
+[[maybe_unused]] void handle_groove_tools(Runtime& rt) {
+    std::lock_guard<std::mutex> lock(rt.mu);
+    const int ps = rt.pat_set.exchange(-1);
+    if (ps >= 0) {
+        rt.gst.curTrack = ps;
+        rt.selected.store(ps);
+    }
+    const int t = std::clamp(rt.gst.curTrack, 0, kGBDrums - 1);
+    const int row = std::clamp(rt.selected.load(), 0, 2);
+    const int s = std::clamp(rt.sel_pad.load(), 0, kGBSteps - 1);
+    rt.gst.curTrack = t;
+    rt.gst.curStep = s;
+    const int n = rt.inc.exchange(0);
+    const int d = rt.dec.exchange(0);
+    const int dir = n - d;
+    const bool resetCmd = rt.cmd_rst.exchange(false);
+    if (!dir && !resetCmd) return;
+    GrooveState::Step& st = rt.gst.step(t, s); // drum cell
+    if (row == 0) { // RATCHET 1..4
+        st.ratchet = static_cast<std::uint8_t>(
+            std::clamp(resetCmd ? 1 : static_cast<int>(st.ratchet) + dir,
+                       1, 4));
+    } else if (row == 1) { // CHANCE 0..100
+        st.chance = static_cast<std::uint8_t>(
+            std::clamp(resetCmd ? 100 : static_cast<int>(st.chance) + dir * 5,
+                       0, 100));
+    } else { // SWING (global) 0..75
+        rt.gst.swing = std::clamp(resetCmd ? 0 : rt.gst.swing + dir * 5,
+                                  0, 75);
     }
 }
 
@@ -1105,9 +1185,8 @@ void run_midi_groove(Runtime& rt) {
     // Shared with the internal ticker: step the groove transport.
     auto fire_clock = [&]() {
         std::lock_guard<std::mutex> lock(rt.mu);
-        rt.gst.clock(24, [&](int s) {
-            groove_step(rt.gst, rt.kit, rt.gbass, rt.glead, s);
-        });
+        rt.gst.clock(24, [&](int) {});
+        groove_pulse(rt);
         rt.last_clock_ms.store(now_ms());
     };
     while (!rt.quit.load()) {
@@ -1843,9 +1922,8 @@ int run_groove_target(Runtime& rt) {
             while (now - last_tick >= period) {
                 last_tick += period;
                 std::lock_guard<std::mutex> lock(rt.mu);
-                rt.gst.clock(rt.ppqn.load(), [&](int s) {
-                    groove_step(rt.gst, rt.kit, rt.gbass, rt.glead, s);
-                });
+                rt.gst.clock(rt.ppqn.load(), [&](int) {});
+                groove_pulse(rt);
             }
         }
         if (std::chrono::duration_cast<std::chrono::milliseconds>(now - last_ui).count() >= 60) {

@@ -43,6 +43,8 @@ struct GrooveState {
         bool on = false;
         std::uint8_t vel = 100;   // 1..127
         std::uint8_t note = 36;   // MIDI note (bass/lead only)
+        std::uint8_t chance = 100;// 0..100: probability the step sounds
+        std::uint8_t ratchet = 1;// 1..4: hits per step (drum tracks)
     };
     Step pats[kGBPatterns][kGBTracks][kGBSteps];
 
@@ -62,12 +64,16 @@ struct GrooveState {
     int curTrack = GB_KICK;       // UI cursor row
     int curStep = 0;              // UI cursor column
     int palette = 0;              // 1-bit palette index (0..7)
+    int swing = 0;                // 0..75% (global groove, off-beat delay)
+    bool skip_[kGBDrums] = {};    // current step's per-track chance decision
 
     // transport
     bool running_ = false;
     bool armed_ = false;          // wait for next clock pulse (external start)
     int tick_ = 0;
     int step_ = 0;
+    int step_tick_ = 0;           // tick within the current step (ratchet)
+    int loop_ = 0;                // pattern loop counter (chance determinism)
 
     int pattern_of() const { return curBank * 8 + (half ? 8 : 0) + curPat; }
     void set_pattern(int p) { curPat = p % 8; half = (p / 8) & 1; curBank = (p / 8) >> 1; }
@@ -89,16 +95,24 @@ struct GrooveState {
     int current_step() const { return step_; }
     int ticks_per_step(int ppqn) const { return std::max(1, ppqn / 4); }
 
-    // One MIDI clock pulse. Returns true when a step fired.
+    // One MIDI clock pulse. Returns true when a step fired. The callback is
+    // invoked at step boundaries; per-tick ratchet/chance handling happens in
+    // groove_pulse() (main.cpp) using step_tick_.
     template <typename TriggerFn>
     bool clock(int ppqn, TriggerFn&& on_step) {
         if (!running_) return false;
         const int tps = ticks_per_step(ppqn);
-        if (armed_) { armed_ = false; tick_ = 0; step_ = 0; on_step(0); return true; }
+        if (armed_) { armed_ = false; tick_ = 0; step_ = 0; step_tick_ = 0;
+                      on_step(0); return true; }
         ++tick_;
-        if (tick_ < tps) return false;
+        ++step_tick_;
+        // Swing shifts odd steps later by swing ticks (0..75% of a 16th).
+        const int thresh = tps + ((step_ & 1) ? (tps * swing) / 200 : 0);
+        if (tick_ < thresh) return false;
         tick_ = 0;
         step_ = (step_ + 1) % kGBSteps;
+        step_tick_ = 0;
+        if (step_ == 0) ++loop_;
         on_step(step_);
         return true;
     }
@@ -386,27 +400,61 @@ private:
 struct GBProgram {
     const char* name;
     float square, tri, sub, cutoff, res, decay, drive, siren;
+    int waveA = -1;        // >=0: wavetable mode (table indices)
+    int waveB = -1;
+    float waveMorph = 0.5f;
 };
 
 inline const GBProgram& gb_program(int which, int idx) {
-    static const GBProgram bass[4] = {
+    static const GBProgram bass[8] = {
         {"ACID BS",  0.20f, 0.35f, 0.30f,  900, 0.55f, 0.28f, 1.6f, 0.0f},
         {"TB ROUND", 0.12f, 0.45f, 0.28f, 1200, 0.60f, 0.35f, 1.4f, 0.0f},
         {"SUBBASS",  0.05f, 0.20f, 0.65f,  700, 0.35f, 0.40f, 1.2f, 0.0f},
         {"HOOVR",    0.30f, 0.40f, 0.20f, 1500, 0.70f, 0.30f, 1.8f, 0.0f},
+        // WAVE programs (wavetable oscillator)
+        {"W SIN BS", 0.0f, 0.0f, 0.30f,  800, 0.45f, 0.30f, 1.2f, 0.0f,
+         WavTables::kSine, WavTables::kSaw, 0.35f},
+        {"W PLUCK",  0.0f, 0.0f, 0.25f, 1400, 0.60f, 0.35f, 1.5f, 0.0f,
+         WavTables::kPluck, WavTables::kPluck, 0.5f},
+        {"W VOWEL",  0.0f, 0.0f, 0.15f, 1000, 0.65f, 0.30f, 1.4f, 0.0f,
+         WavTables::kFormantA, WavTables::kFormantE, 0.6f},
+        {"W GLASS",  0.0f, 0.0f, 0.10f, 1600, 0.70f, 0.40f, 1.6f, 0.0f,
+         WavTables::kGlass, WavTables::kPulse, 0.4f},
     };
-    static const GBProgram lead[4] = {
+    static const GBProgram lead[8] = {
         {"MC LEAD",  0.30f, 0.40f, 0.10f, 2600, 0.65f, 0.50f, 1.6f, 0.0f},
         {"SQUELCH", 0.45f, 0.30f, 0.08f, 2200, 0.80f, 0.35f, 1.9f, 0.0f},
         {"SOFT SAW",0.25f, 0.50f, 0.10f, 3000, 0.50f, 0.60f, 1.3f, 0.0f},
         {"FROG",    0.20f, 0.50f, 0.15f, 1800, 0.70f, 0.45f, 1.5f, 2.0f},
+        {"W HOOVER", 0.0f, 0.0f, 0.10f, 2400, 0.70f, 0.40f, 1.7f, 0.0f,
+         WavTables::kHoover, WavTables::kHoover, 0.5f},
+        {"W PULSE", 0.0f, 0.0f, 0.08f, 2800, 0.60f, 0.45f, 1.5f, 0.0f,
+         WavTables::kPulse, WavTables::kSaw, 0.30f},
+        {"W VOWEL L",0.0f, 0.0f, 0.05f, 3200, 0.55f, 0.55f, 1.4f, 0.0f,
+         WavTables::kFormantE, WavTables::kFormantA, 0.5f},
+        {"W GLASS L",0.0f, 0.0f, 0.05f, 2600, 0.65f, 0.50f, 1.5f, 0.0f,
+         WavTables::kGlass, WavTables::kPluck, 0.6f},
     };
-    return which == GB_BASS ? bass[std::clamp(idx, 0, 3)]
-                            : lead[std::clamp(idx, 0, 3)];
+    return which == GB_BASS ? bass[std::clamp(idx, 0, 7)]
+                            : lead[std::clamp(idx, 0, 7)];
+}
+
+inline int gb_program_count(int which) {
+    (void)which;
+    return 8;
 }
 
 inline const char* gb_program_name(int which, int idx) {
     return gb_program(which, idx).name;
+}
+
+// Number of sub-hits of a ratcheted step that fall on or before tick t
+// (t in 0..tps). Pure function, used by the transport and tests.
+inline int gb_ratchet_count(int ratchet, int t, int tps) {
+    const int r = std::clamp(ratchet, 1, 4);
+    if (r == 1) return t == 0 ? 1 : 0;
+    const int total = r * (std::max(1, t) + 1) / std::max(1, tps);
+    return std::clamp(total, 0, r);
 }
 
 // ---- generative bank ----
@@ -540,6 +588,15 @@ inline bool save_groove_bank(const GrooveState& gs) {
     std::fprintf(f, "M %d\n", static_cast<int>(gs.master * 100.0f));
     std::fprintf(f, "F %d\n", static_cast<int>(gs.fxSend * 100.0f));
     std::fprintf(f, "A %d\n", gs.palette);
+    std::fprintf(f, "W %d\n", gs.swing);
+    for (int p = 0; p < kGBPatterns; ++p)
+        for (int t = 0; t < kGBDrums; ++t)
+            for (int s = 0; s < kGBSteps; ++s) {
+                const auto& st = gs.pats[p][t][s];
+                if (st.on && (st.chance != 100 || st.ratchet != 1))
+                    std::fprintf(f, "R %d %d %d %d %d\n", p, t, s,
+                                 st.chance, st.ratchet);
+            }
     std::fprintf(f, "C %d %d %d\n", gs.curPat, gs.curTrack, gs.curStep);
     if (std::fflush(f) != 0 || std::ferror(f)) { std::fclose(f); return false; }
     // Make the rename durable against power cuts, like the acid bank.
@@ -596,6 +653,21 @@ inline bool load_groove_bank(GrooveState& gs) {
             int v;
             if (std::sscanf(line, "A %d", &v) == 1)
                 gs.palette = std::clamp(v, 0, kBit1PaletteCount - 1);
+        } else if (tag == 'W') {
+            int v;
+            if (std::sscanf(line, "W %d", &v) == 1)
+                gs.swing = std::clamp(v, 0, 75);
+        } else if (tag == 'R') {
+            int p, t, s, c, r;
+            if (std::sscanf(line, "R %d %d %d %d %d",
+                            &p, &t, &s, &c, &r) == 5 &&
+                p >= 0 && p < kGBPatterns && t >= 0 && t < kGBDrums &&
+                s >= 0 && s < kGBSteps) {
+                gs.pats[p][t][s].chance = static_cast<std::uint8_t>(
+                    std::clamp(c, 0, 100));
+                gs.pats[p][t][s].ratchet = static_cast<std::uint8_t>(
+                    std::clamp(r, 1, 4));
+            }
         } else if (tag == 'C') {
             int p, t, s;
             if (std::sscanf(line, "C %d %d %d", &p, &t, &s) == 3) {

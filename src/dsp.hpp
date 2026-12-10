@@ -202,8 +202,124 @@ struct Ladder {
     }
 };
 
-struct Voice {
-    float sample_rate = 44100.0f;
+// ---- wavetable oscillator ----
+// 256-sample single-cycle tables, synthesized at startup (not copied from
+// any third-party data). Used by the groovebox's BASS/LEAD "WAVE" programs;
+// the acid voice never enables it (use_wav stays false).
+struct WavTables {
+    static constexpr int kLen = 256;
+    static constexpr int kTables = 8;
+    std::int16_t data[kTables][kLen];
+
+    static WavTables& instance() {
+        static WavTables t;
+        static bool once = false;
+        if (!once) { once = true; t.generate(); }
+        return t;
+    }
+    // table index helpers for programs
+    static constexpr int kSine = 0, kSaw = 1, kPulse = 2, kFormantA = 3,
+                         kFormantE = 4, kHoover = 5, kPluck = 6, kGlass = 7;
+
+    void generate() {
+        for (int t = 0; t < kTables; ++t) {
+            std::vector<float> w(static_cast<std::size_t>(kLen), 0.0f);
+            const float twoPi = 6.283185307179586f;
+            for (int i = 0; i < kLen; ++i) {
+                const float p = static_cast<float>(i) / static_cast<float>(kLen);
+                switch (t) {
+                case kSine:
+                    w[static_cast<std::size_t>(i)] = std::sin(twoPi * p);
+                    break;
+                case kSaw: // band-limited saw, 48 harmonics
+                    for (int k = 1; k <= 48; ++k)
+                        w[static_cast<std::size_t>(i)] +=
+                            std::sin(twoPi * p * static_cast<float>(k)) / static_cast<float>(k);
+                    break;
+                case kPulse: { // 25% pulse, 48 harmonics
+                    const float wd = 0.25f;
+                    for (int k = 1; k <= 48; ++k) {
+                        const float amp = std::sin(static_cast<float>(k) * twoPi * wd) /
+                                          (static_cast<float>(k) * 3.14159265f);
+                        w[static_cast<std::size_t>(i)] += amp * std::sin(twoPi * p * static_cast<float>(k));
+                    }
+                    w[static_cast<std::size_t>(i)] *= 4.0f;
+                    break;
+                }
+                case kFormantA: // vowels: formants at 2.1 / 3.6 / 5.2 cycles
+                    w[static_cast<std::size_t>(i)] =
+                        0.66f * std::sin(twoPi * p * 2.1f) +
+                        0.34f * std::sin(twoPi * p * 3.6f + 0.7f) +
+                        0.18f * std::sin(twoPi * p * 5.2f + 1.3f);
+                    break;
+                case kFormantE:
+                    w[static_cast<std::size_t>(i)] =
+                        0.55f * std::sin(twoPi * p * 2.8f) +
+                        0.40f * std::sin(twoPi * p * 4.1f + 0.4f) +
+                        0.15f * std::sin(twoPi * p * 6.3f + 2.0f);
+                    break;
+                case kHoover: { // phase-synced detuned stack
+                    const float r[3] = {0.995f, 1.0f, 1.006f};
+                    const float ph[3] = {0.0f, 0.33f, 0.67f};
+                    for (int q = 0; q < 3; ++q)
+                        for (int k = 1; k <= 24; ++k)
+                            w[static_cast<std::size_t>(i)] +=
+                                std::sin(twoPi * (p * r[q] + ph[q]) * static_cast<float>(k)) /
+                                static_cast<float>(k);
+                    break;
+                }
+                case kPluck: // stiff decay harmonic series
+                    for (int k = 1; k <= 32; ++k)
+                        w[static_cast<std::size_t>(i)] +=
+                            std::sin(twoPi * p * static_cast<float>(k)) /
+                            std::pow(static_cast<float>(k), 1.5f);
+                    break;
+                case kGlass: // inharmonic partials
+                    {
+                        const float part[8] = {1.0f, 2.02f, 2.99f, 4.01f,
+                                               5.05f, 6.98f, 8.03f, 9.96f};
+                        const float amp[8] = {0.8f, 0.45f, 0.30f, 0.22f,
+                                              0.16f, 0.10f, 0.07f, 0.05f};
+                        for (int q = 0; q < 8; ++q)
+                            w[static_cast<std::size_t>(i)] +=
+                                amp[q] * std::sin(twoPi * p * part[q] + 0.5f * q);
+                    }
+                    break;
+                }
+            }
+            // normalize to ~0.9 peak
+            float peak = 0.0f;
+            for (float v : w) peak = std::max(peak, std::abs(v));
+            const float scale = peak > 1e-6f ? 0.9f * 32767.0f / peak : 0.0f;
+            for (int i = 0; i < kLen; ++i)
+                data[t][i] = static_cast<std::int16_t>(
+                    std::clamp(w[static_cast<std::size_t>(i)] * scale,
+                               -32767.0f, 32767.0f));
+        }
+    }
+};
+
+// Play one wavetable voice. phase/inc are the shared Voice's (0..1, per
+// sample); table index = phase * 256 with linear interpolation, crossfaded
+// by morph between table A and B.
+struct WavOsc {
+    float next(float phase, int a, int b, float morph) {
+        const WavTables& T = WavTables::instance();
+        a = std::clamp(a, 0, WavTables::kTables - 1);
+        b = std::clamp(b, 0, WavTables::kTables - 1);
+        const float x = phase * static_cast<float>(WavTables::kLen);
+        int i = static_cast<int>(x);
+        const float frac = x - static_cast<float>(i);
+        i &= (WavTables::kLen - 1);
+        const int j = (i + 1) & (WavTables::kLen - 1);
+        const float sa = T.data[a][i] + (T.data[a][j] - T.data[a][i]) * frac;
+        const float sb = T.data[b][i] + (T.data[b][j] - T.data[b][i]) * frac;
+        const float m = std::clamp(morph, 0.0f, 1.0f);
+        return (sa * (1.0f - m) + sb * m) * (1.0f / 32767.0f);
+    }
+};
+
+struct Voice {    float sample_rate = 44100.0f;
     float phase = 0.0f;
     float freq = note_hz(36.0f);
     float target_freq = freq;
@@ -226,6 +342,12 @@ struct Voice {
     float sub_mix = 0.12f;       // sub-octave body, restrained
     float velocity = 1.0f;
     bool accent = false;
+    // Wavetable voice (groovebox WAVE programs). Off (false) for the acid
+    // voice, so the classic TB chain is untouched.
+    bool use_wav = false;
+    int wav_a = 0, wav_b = 0;
+    float wav_morph = 0.5f;
+    WavOsc wosc_;
 
     Env filter_env;
     Env amp_env;
@@ -384,12 +506,20 @@ struct Voice {
         const float sub_square = sub_phase < 0.66f ? 1.0f : -1.0f;
         // Bipolar triangle (-1..1): smooth, fundamental-heavy.
         const float tri = 1.0f - 4.0f * std::abs(phase - 0.5f);
-        const float classic = (1.0f - square_mix) * saw + square_mix * square;
-        const float classic_d = (1.0f - square_mix) * saw_d + square_mix * square_d;
-        // Mix main + detuned oscillator; detune at ~35% for width without mud.
-        const float osc = tri_mix * tri + (1.0f - tri_mix) * classic
-                        + sub_mix * sub_square
-                        + 0.35f * ((1.0f - tri_mix) * classic_d);
+        float osc;
+        if (use_wav) {
+            // Wavetable mode: the table voice replaces the classic saw/square
+            // mix; the sub square still fattens bass programs.
+            osc = wosc_.next(phase, wav_a, wav_b, wav_morph) +
+                  sub_mix * sub_square;
+        } else {
+            const float classic = (1.0f - square_mix) * saw + square_mix * square;
+            const float classic_d = (1.0f - square_mix) * saw_d + square_mix * square_d;
+            // Mix main + detuned oscillator; detune at ~35% for width without mud.
+            osc = tri_mix * tri + (1.0f - tri_mix) * classic
+                + sub_mix * sub_square
+                + 0.35f * ((1.0f - tri_mix) * classic_d);
+        }
 
         // Transistor-Bass-ish pre-filter saturation: a little waveform grit
         // before the ladder gives the tight transistor fizz. 0 disables it.

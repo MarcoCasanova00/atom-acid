@@ -223,15 +223,16 @@ def build(workdir):
         ("/", "Regenerate the whole 32-pattern bank."),
         ("Left/Right", "Step cursor (PATTERN) or mixer column (MIXER)."),
         ("Up/Down", "Track cursor (PATTERN/TRACK) or parameter row (SOUND)."),
-        ("Enter / NumLock", "Start/stop · cycle the four pages."),
+        ("Enter / NumLock", "Start/stop · cycle the five pages (PATTERN→TRACK→SOUND→MIXER→TOOLS)."),
         ("Ctrl+C/V/X", "Bank previous/next and slot half flip (as in ACID mode)."),
     ]))
     story.append(P("Pages", "h2"))
     story.append(kv_table([
-        ("PATTERN", "8×16 1-bit grid; velocity = dither density; level tick under each drum."),
+        ("PATTERN", "8×16 1-bit grid; velocity = dither density; level tick under each drum; ratchet dots and chance tick per drum cell."),
         ("TRACK", "Per-track sound choice (108 kit sounds / 4 bass + 4 lead programs), tune, mute."),
-        ("SOUND", "Sound/level parameter rows plus the COLORS palette row."),
+        ("SOUND", "Sound/level parameter rows plus the COLORS palette row (8 bass/lead programs, incl. WAVE wavetable)."),
         ("MIXER", "1-bit faders per track + master + FX send, with peak markers."),
+        ("TOOLS", "Per-step ratchet (1-4) and chance (0-100%) for the selected drum cell, plus global swing (0-75%)."),
     ]))
     story.append(Spacer(1, 3 * mm))
     for img, cap in ((shots[3], "PATTERN page: the 8×16 grid."),

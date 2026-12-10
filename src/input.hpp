@@ -86,7 +86,7 @@ inline void keypad_groove_key(KeypadTarget& t, bool ctrl_held,
     }
     case KEY_KP9: case KEY_KPDOT: {
         const int dir = (code == KEY_KP9) ? 1 : -1;
-        if (page == 0) {
+        if (page == 0 || page == 4) {
             if (t.sel_pad) t.sel_pad->store((t.sel_pad->load() + dir + 16) % 16);
         } else if (page == 3) {
             if (t.selected) t.selected->store((t.selected->load() + dir + 10) % 10);
@@ -97,7 +97,7 @@ inline void keypad_groove_key(KeypadTarget& t, bool ctrl_held,
     }
     case KEY_LEFT: case KEY_RIGHT: {
         const int dir = (code == KEY_RIGHT) ? 1 : -1;
-        if (page == 0) {
+        if (page == 0 || page == 4) {
             if (t.sel_pad) t.sel_pad->store((t.sel_pad->load() + dir + 16) % 16);
         } else if (page == 3) {
             if (t.selected) t.selected->store((t.selected->load() + dir + 10) % 10);
@@ -108,10 +108,10 @@ inline void keypad_groove_key(KeypadTarget& t, bool ctrl_held,
     }
     case KEY_UP: case KEY_DOWN: {
         const int dir = (code == KEY_UP) ? 1 : -1;
-        if (page == 0) {
+        if (page == 0 || page == 3) {
             if (t.selected) t.selected->store((t.selected->load() + dir + 8) % 8);
-        } else if (page == 2) {
-            // row cursor: clamped by the handler (3 or 5 rows)
+        } else if (page == 2 || page == 4) {
+            // row cursor: clamped by the handler (3 or 5/6 rows)
             if (t.selected) t.selected->store(std::max(0, t.selected->load() + dir));
         } else if (t.selected) {
             t.selected->store((t.selected->load() + dir + 8) % 8);
@@ -121,7 +121,7 @@ inline void keypad_groove_key(KeypadTarget& t, bool ctrl_held,
     case KEY_KPPLUS:  if (t.inc) t.inc->fetch_add(value); break;
     case KEY_KPMINUS: if (t.dec) t.dec->fetch_add(value); break;
     case KEY_KP0:
-        if (t.cmd_rst) t.cmd_rst->store(true); // clear (PAT) / mute (TRACK) / reset
+        if (t.cmd_rst) t.cmd_rst->store(true); // clear / mute / reset
         break;
     case KEY_KPASTERISK:
         if (page == 0 && value == 2 && t.gen_roll) {
@@ -142,7 +142,7 @@ inline void keypad_groove_key(KeypadTarget& t, bool ctrl_held,
         if (t.play) t.play->store(!t.play->load());
         break;
     case KEY_NUMLOCK: case KEY_TAB:
-        if (t.page) t.page->store((t.page->load() + 1) % 4);
+        if (t.page) t.page->store((t.page->load() + 1) % 5);
         break;
     case KEY_BACKSPACE:
         if (t.panic) t.panic->store(true);

@@ -186,6 +186,7 @@ rm -rf /tmp/atom-acid-bank-test
 echo "== groovebox engine regressions"
 g++ -O2 -std=c++17 -I src -x c++ -o /tmp/atom-acid-groove-regress - <<'CPP'
 #include "groove.hpp"
+#include "dsp.hpp"
 #include "input.hpp"
 #include "ui.hpp"
 #include "groove_ui.hpp"
@@ -246,6 +247,9 @@ int main() {
     gs.level[GB_BASS] = 1.2f;
     gs.mute[GB_PERC] = true;
     gs.palette = 3;
+    gs.swing = 25;
+    gs.pats[3][GB_KICK][7].chance = 60;
+    gs.pats[3][GB_KICK][7].ratchet = 4;
     assert(save_groove_bank(gs));
     GrooveState gs2;
     assert(load_groove_bank(gs2));
@@ -253,8 +257,64 @@ int main() {
     assert(gs2.sound[GB_SNARE] == 6 && gs2.tune[GB_KICK] == -2);
     assert(gs2.level[GB_BASS] > 1.1f && gs2.mute[GB_PERC]);
     assert(gs2.palette == 3);
+    assert(gs2.swing == 25);
+    assert(gs2.pats[3][GB_KICK][7].chance == 60);
+    assert(gs2.pats[3][GB_KICK][7].ratchet == 4);
     assert(std::strcmp(gb_palette_name(0), "NIGHT") == 0);
     assert(kBit1PaletteCount == 8);
+    // wavetable oscillator: 8 tables generated, programs map to them
+    assert(WavTables::kTables == 8);
+    const WavTables& T = WavTables::instance();
+    for (int i = 0; i < 8; ++i) {
+        float peak = 0.0f;
+        for (int j = 0; j < 256; ++j)
+            peak = std::max(peak, std::abs(T.data[i][j] / 32767.0f));
+        assert(peak > 0.3f); // every table has real content
+    }
+    WavOsc wosc;
+    for (int i = 0; i < 1000; ++i) {
+        const float p = static_cast<float>(i % 256) / 256.0f;
+        const float s = wosc.next(p, 0, 7, 0.5f);
+        assert(std::isfinite(s));
+    }
+    assert(gb_program_count(GB_BASS) == 8 && gb_program_count(GB_LEAD) == 8);
+    assert(gb_program(GB_LEAD, 4).waveA == WavTables::kHoover);
+    // Voice runs the wavetable path without NaN and produces sound
+    Voice v;
+    v.sample_rate = 44100.0f;
+    v.use_wav = true;
+    v.wav_a = WavTables::kSaw;
+    v.wav_b = WavTables::kFormantA;
+    v.wav_morph = 0.5f;
+    v.cutoff_base = 1500.0f;
+    v.resonance = 0.6f;
+    v.configure();
+    v.note_on(45, false, false, 0.9f);
+    float vpeak = 0.0f;
+    for (int i = 0; i < 4410; ++i) {
+        const float s = v.next();
+        assert(std::isfinite(s));
+        vpeak = std::max(vpeak, std::abs(s));
+    }
+    assert(vpeak > 0.01f);
+    // ratchet count helper
+    assert(gb_ratchet_count(1, 0, 6) == 1);
+    assert(gb_ratchet_count(1, 5, 6) == 0);
+    assert(gb_ratchet_count(4, 0, 6) == 1);
+    assert(gb_ratchet_count(4, 3, 6) == 2);
+    assert(gb_ratchet_count(4, 5, 6) == 4);
+    // swing shifts odd steps later: 24 ppqn, swing 50 -> odd steps take
+    // 7 ticks instead of 6; 16 steps consume >= 104 ticks.
+    GrooveState gsw;
+    gsw.start();
+    gsw.swing = 50;
+    int fired2 = 0, consumed = 0;
+    for (int i = 0; i < 120 && fired2 < 16; ++i) {
+        consumed = i + 1;
+        if (gsw.clock(24, [&](int) {})) ++fired2;
+    }
+    assert(fired2 == 16);
+    assert(consumed >= 104 && consumed <= 112);
     // keypad groove mapping: KP1-8 select pattern on PATTERN page,
     // KP9/. move step cursor, +/- toggle, KP0 clear, * hold rolls.
     std::atomic<int> sel{0}, inc{0}, dec{0}, page{2}, pset{-1}, pad{-1};

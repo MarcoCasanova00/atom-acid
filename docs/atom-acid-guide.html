@@ -161,9 +161,19 @@ so it never looks like the acid box.</p>
   <tr><td><kbd>/</kbd></td><td>Regenerate the 32-pattern bank</td></tr>
   <tr><td><kbd>← →</kbd></td><td>Step cursor (PATTERN) / mixer column (MIXER)</td></tr>
   <tr><td><kbd>↑ ↓</kbd></td><td>Track cursor (PATTERN/TRACK) / parameter row (SOUND)</td></tr>
-  <tr><td><kbd>Enter</kbd>, <kbd>NumLock</kbd></td><td>Start/stop · cycle PATTERN→TRACK→SOUND→MIXER</td></tr>
+  <tr><td><kbd>Enter</kbd>, <kbd>NumLock</kbd></td><td>Start/stop · cycle PATTERN→TRACK→SOUND→MIXER→TOOLS</td></tr>
   <tr><td><kbd>Ctrl+C/V/X</kbd></td><td>Bank previous/next · slot half flip (as in ACID mode)</td></tr>
 </table>
+<h3>TOOLS page (ratchet / chance / swing)</h3>
+<p>On the TOOLS page, KP1–8 pick a drum track and ←→ a step: RATCHET
+(1–4 hits per step), CHANCE (probability the step sounds each loop,
+deterministic) and SWING (global off-beat shift, 0–75%). The PATTERN page
+marks ratchets as dots and reduced chance as a side tick on the cell.</p>
+<p>The BASS/LEAD programs are now 8 each: the first four are classic
+TB-style; the WAVE programs use the groovebox's own synthesized wavetable
+oscillator (sine, band-limited saw, pulse, formants, hoover, pluck, glass)
+with table morphing — the same class of sound as InfeKt-FM1's wavetables,
+generated from scratch, not copied.</p>
 <p>Patterns live in <code>patterns-gb.dat</code> (override
 <code>ATOM_GROOVE_BANK</code>); the kit loads from
 <code>/usr/share/atom-acid/drumkit.bin</code> (override <code>ATOM_DRUMKIT</code>)

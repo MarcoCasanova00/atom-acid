@@ -99,6 +99,19 @@ inline void draw_gb_pattern(Canvas& c, const GrooveState& gs, const DrumKit&,
                 if (lw > 0 && gs.level[t] > 0.01f)
                     c.rect(x + 1, y + rw - 4, std::min(lw, cw - 4), 2, 4);
             }
+            // ratchet/chance marks on drum cells
+            if (drumRow && st.on) {
+                if (st.ratchet > 1) {
+                    const int n = st.ratchet;
+                    const int mw = std::max(1, (cw - 6) / n);
+                    for (int q = 0; q < n; ++q)
+                        c.rect(x + 3 + q * mw, y + 3, mw - 1, 2, 6);
+                }
+                if (st.chance < 100) {
+                    const int chh = std::max(1, (rw - 6) * (100 - st.chance) / 100);
+                    c.rect(x + cw - 5, y + rw - 4 - chh, 2, chh, 4);
+                }
+            }
         }
     }
     gb_footer(c, "KP1-8 PAT   +/- TOGGLE   0 CLEAR   */=ROLL//FILL   ARROWS MOVE   ENTER PLAY");
@@ -217,6 +230,44 @@ inline void draw_gb_mixer(Canvas& c, const GrooveState& gs, const DrumKit&,
     gb_footer(c, "KP1-8 TRACK   LEFT/RIGHT COL   +/- LEVEL   0 RESET   ENTER PLAY");
 }
 
+// ---- page 4: TOOLS (ratchet / chance / swing) ----
+inline void draw_gb_tools(Canvas& c, const GrooveState& gs, const DrumKit&,
+                          const GrooveUIState& ui) {
+    const int W = c.w;
+    char buf[96];
+    std::snprintf(buf, sizeof(buf), "TOOLS  [%s  S%02d]",
+                  gb_track_name(ui.selRow), ui.selCol + 1);
+    gb_header(c, buf, ui.curPat, ui.bpm);
+    const auto& st = gs.pats[ui.curPat][ui.selRow][ui.selCol];
+    const int y0 = 70, rh = 100;
+    const char* labels[3] = {"RATCHET", "CHANCE", "SWING"};
+    int vals[3] = {st.ratchet, st.chance, gs.swing};
+    for (int r = 0; r < 3; ++r) {
+        const int y = y0 + r * rh;
+        const bool sel = r == ui.selRow && ui.selRow < 3;
+        if (sel) {
+            c.rect(60, y, W - 120, rh - 24, 6);
+            c.text(84, y + 18, labels[r], 0, 3);
+            const int vmax = r == 0 ? 4 : (r == 1 ? 100 : 75);
+            char vb[24];
+            std::snprintf(vb, sizeof(vb), "%d", vals[r]);
+            c.text(340, y + 18, vb, 0, 3);
+            gb_bar(c, 84, y + 64, 400, 18,
+                   static_cast<float>(vals[r]) / static_cast<float>(vmax), 1.0f);
+        } else {
+            c.rect(60, y, W - 120, rh - 24, 1);
+            c.text(84, y + 18, labels[r], 6, 3);
+            const int vmax = r == 0 ? 4 : (r == 1 ? 100 : 75);
+            char vb[24];
+            std::snprintf(vb, sizeof(vb), "%d", vals[r]);
+            c.text(340, y + 18, vb, 6, 3);
+            gb_bar(c, 84, y + 64, 400, 18,
+                   static_cast<float>(vals[r]) / static_cast<float>(vmax), 1.0f);
+        }
+    }
+    gb_footer(c, "KP1-8 TRACK   +/- VALUE   0 RESET   ARROWS MOVE   SWING IS GLOBAL");
+}
+
 inline void draw_groove_screen(Canvas& c, const GrooveState& gs,
                                const DrumKit& kit, const GrooveUIState& ui) {
     c.shade_mode = 0;   // acid palette is irrelevant here
@@ -226,7 +277,8 @@ inline void draw_groove_screen(Canvas& c, const GrooveState& gs,
     case 0: draw_gb_pattern(c, gs, kit, ui); break;
     case 1: draw_gb_track(c, gs, kit, ui); break;
     case 2: draw_gb_sound(c, gs, kit, ui); break;
-    default: draw_gb_mixer(c, gs, kit, ui); break;
+    case 3: draw_gb_mixer(c, gs, kit, ui); break;
+    default: draw_gb_tools(c, gs, kit, ui); break;
     }
 }
 

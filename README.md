@@ -212,14 +212,33 @@ BLUE, LILAC, FLAME, BONE, PAPER), picked on the SOUND page's COLORS row.
 | Key | Action |
 |---|---|
 | **KP1–8** | PATTERN: select pattern · TRACK/SOUND/MIXER: select track |
-| **+ / −** | PATTERN: toggle step · TRACK: cycle sound · SOUND/MIXER: adjust value |
+| **+ / −** | PATTERN: toggle step · TRACK: cycle sound (8 bass/lead programs incl. WAVE wavetable) · SOUND/MIXER/TOOLS: adjust value |
 | **0** | PATTERN: clear step · TRACK: mute · SOUND/MIXER: reset |
 | **\*** (hold) | Roll a fresh pattern into the slot (tap safe) |
 | **/** | Regenerate the whole 32-pattern bank |
-| **← →** | Step cursor (PATTERN) / mixer column (MIXER) |
+| **← →** | Step cursor (PATTERN/TOOLS) / mixer column (MIXER) |
 | **↑ ↓** | Track cursor (PATTERN/TRACK) / parameter row (SOUND) |
-| **Enter / NumLock** | Start/stop · cycle PATTERN→TRACK→SOUND→MIXER |
+| **Enter / NumLock** | Start/stop · cycle PATTERN→TRACK→SOUND→MIXER→TOOLS |
 | **Ctrl+C/V/X** | Bank previous/next · slot half flip (as in ACID mode) |
+
+### TOOLS page (ratchet / chance / swing)
+
+Pick a drum track (KP1-8) and step (←→), then:
+
+| Row | What it does | Default |
+|---|---|---|
+| RATCHET | 1–4 hits per step (fills the step) | 1 |
+| CHANCE | probability the step sounds each loop (deterministic, stays groovy) | 100% |
+| SWING | shift every off-beat 16th later (global, 0–75%) | 0 |
+
+On the PATTERN page, ratchets show as dots on the cell and a reduced chance
+as a side tick.
+
+Bass/lead programs: the first four are classic TB-style; the WAVE programs
+(4 each) use the groovebox's own synthesized wavetable oscillator (sine,
+band-limited saw, 25% pulse, formant vowels, detuned hoover stack, pluck,
+inharmonic glass) with morphing between tables — the same *class* of sound
+as InfeKt-FM1's wavetables, generated from scratch, not copied.
 
 Patterns persist to `patterns-gb.dat` (override `ATOM_GROOVE_BANK`); the kit
 loads from `/usr/share/atom-acid/drumkit.bin` (override `ATOM_DRUMKIT`), with a
@@ -343,6 +362,13 @@ make
 ./build/atom-acid-sim 4 build/test.wav build/screen.ppm
 ```
 
+Dev preview on a desktop / VNC X display (real UI + keypad mapping, no audio,
+no `/dev/fb0`; window scale via `ATOM_X11_SCALE=1..4`):
+
+```sh
+make preview
+./build/atom-acid-preview
+```
 
 ---
 
