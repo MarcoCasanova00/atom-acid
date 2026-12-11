@@ -1,10 +1,19 @@
-# Atom Acid
+<div align="center">
+  <img src="docs/banner.png" alt="ATOM ACID — a boot-to-instrument acid machine" width="100%">
 
-A **boot-to-instrument acid box** built for a 32-bit Intel Atom single-board
-computer — a dedicated, hands-on machine for mental tekno, hardtekk, tribe and
-creepy acid line. No desktop, no DAW, no VST host: the binary boots straight
-into the instrument, draws to the framebuffer, and plays a long-tailed,
-303-style voice through ALSA.
+  <p><b>A boot-to-instrument acid box for a 32-bit Intel Atom single-board computer.</b><br>
+  No desktop, no DAW, no VST host — the binary boots straight into the instrument,
+  draws to the framebuffer, and plays a long-tailed 303-style voice through ALSA.</p>
+
+  <p>
+    <a href="#features"><b>FEATURES</b></a> ·
+    <a href="#quick-start"><b>QUICK START</b></a> ·
+    <a href="#the-keypad-dareu-lk22"><b>KEYPAD</b></a> ·
+    <a href="#the-groovebox-mc-303-style"><b>GROOVEBOX</b></a> ·
+    <a href="#build--install"><b>BUILD</b></a> ·
+    <a href="#troubleshooting"><b>TROUBLESHOOTING</b></a>
+  </p>
+</div>
 
 > **The pitch:** a hardware 303 poke — but with none of the TD-3 limits.
 > It reads full-length MIDI, plays 176 patterns with real sustain and slides,
