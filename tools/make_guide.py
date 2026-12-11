@@ -448,7 +448,7 @@ def build(workdir):
         ("0", "Tap tempo (REST on STEP page)."),
         ("+ / -", "Turn the selected control."),
         ("*", "PARAM: HOLD to roll a new pattern (tap is safe) · STEP: slide · CLOCK: PPQN."),
-        ("/", "PARAM: song arc · STEP: accent · CLOCK: clock source."),
+        ("/", "PARAM: HOLD to generate the 5-part song arc (a tap is ignored - safety) · STEP: accent · CLOCK: clock source."),
         ("Enter", "Start / stop transport."),
         ("NumLock", "Cycle pages PARAM->STEP->CLOCK->SYS."),
     ], CYAN))
@@ -554,7 +554,7 @@ def build(workdir):
         ("+ / -", "PATTERN: toggle the step under the cursor · TRACK: cycle the sound · SOUND/MIXER/TOOLS: adjust the value."),
         ("0", "PATTERN: clear step · TRACK: mute · SOUND/MIXER/TOOLS: reset the value."),
         ("* (hold)", "Roll a fresh pattern into the current slot (tap is safe)."),
-        ("/", "Regenerate the whole 32-pattern bank."),
+        ("/", "HOLD to regenerate the whole 32-pattern bank (a tap is ignored - safety)."),
         ("Left/Right", "Step cursor (PATTERN/TOOLS) or mixer column (MIXER)."),
         ("Up/Down", "Track cursor (PATTERN/TRACK) or parameter row (SOUND/TOOLS)."),
         ("Enter / NumLock", "Start/stop · cycle the five pages (PATTERN->TRACK->SOUND->MIXER->TOOLS)."),

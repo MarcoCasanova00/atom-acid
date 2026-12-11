@@ -28,7 +28,8 @@ int main() {
     keypad_key(t, KEY_KPMINUS, 1); assert(dec.load() == 1);
     keypad_key(t, KEY_KPASTERISK, 1); assert(!gro.load()); // safety: tap does nothing
     keypad_key(t, KEY_KPASTERISK, 2); assert(gro.load());  // hold (autorepeat) rolls
-    keypad_key(t, KEY_KPSLASH, 1); assert(gso.load());
+    keypad_key(t, KEY_KPSLASH, 1); assert(!gso.load());    // safety: tap does nothing
+    keypad_key(t, KEY_KPSLASH, 2); assert(gso.load());     // hold regenerates the bank
     keypad_key(t, KEY_KPENTER, 1); assert(!play.load());
     keypad_key(t, KEY_KPENTER, 1); assert(play.load());
     keypad_key(t, KEY_NUMLOCK, 1); assert(page.load() == 1);
@@ -389,7 +390,8 @@ int main() {
     keypad_key(t, KEY_KP0, 1); assert(rst.load());
     keypad_key(t, KEY_KPASTERISK, 1); assert(!gro.load()); // tap safe
     keypad_key(t, KEY_KPASTERISK, 2); assert(gro.load());  // hold rolls
-    keypad_key(t, KEY_KPSLASH, 1); assert(gso.load());
+    keypad_key(t, KEY_KPSLASH, 1); assert(!gso.load());    // tap safe
+    keypad_key(t, KEY_KPSLASH, 2); assert(gso.load());     // hold regenerates
     keypad_key(t, KEY_KPENTER, 1); assert(!play.load());
     // track page: KP1-8 selects the track, +/- cycles sound
     gro.store(false); gso.store(false); play.store(true);

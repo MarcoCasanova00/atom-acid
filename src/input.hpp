@@ -138,7 +138,18 @@ inline void keypad_groove_key(KeypadTarget& t, bool ctrl_held,
         }
         break;
     case KEY_KPSLASH:
-        if (t.gen_song) t.gen_song->store(true);
+        // Safety: like *, regenerating the whole bank is destructive, so it
+        // only fires on a long hold (autorepeat) — a stray tap does nothing.
+        if (value == 2 && t.gen_song) {
+            static auto last_song = std::chrono::steady_clock::time_point{};
+            static bool first = true;
+            const auto now = std::chrono::steady_clock::now();
+            if (first || now - last_song > std::chrono::milliseconds(400)) {
+                t.gen_song->store(true);
+                last_song = now;
+                first = false;
+            }
+        }
         break;
     case KEY_KPENTER: case KEY_SPACE: case KEY_ENTER:
         if (t.play) t.play->store(!t.play->load());
@@ -278,7 +289,18 @@ inline void keypad_key(KeypadTarget& t, std::uint16_t code, int value) {
         if (page == 1) { if (t.cmd_acc) t.cmd_acc->store(true); }
         else if (page == 2 && t.clock_mode)
             t.clock_mode->store((t.clock_mode->load() + 1) % 3);
-        else if (t.gen_song) t.gen_song->store(true);
+        else if (value == 2 && t.gen_song) {
+            // Safety: the 5-part song arc rewrites every slot, so like * it
+            // only fires on a long hold (autorepeat); a tap is inert.
+            static auto last_song = std::chrono::steady_clock::time_point{};
+            static bool first = true;
+            const auto now = std::chrono::steady_clock::now();
+            if (first || now - last_song > std::chrono::milliseconds(400)) {
+                t.gen_song->store(true);
+                last_song = now;
+                first = false;
+            }
+        }
         break;
     case KEY_KPENTER:    if (t.play) t.play->store(!t.play->load()); break;
     case KEY_NUMLOCK:    if (t.page) t.page->store((t.page->load() + 1) % 4); break;

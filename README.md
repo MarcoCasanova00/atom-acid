@@ -62,7 +62,7 @@ The LK22's numpad controls everything. NumLock must be ON.
 | `0` | Tap tempo (unless on STEP page → toggle REST) |
 | `+` / `−` | Turn the selected knob / change value |
 | `*` | PARAM: **hold** to roll a fresh generated pattern (a quick tap does nothing — safety) · STEP: toggle SLIDE · CLOCK: cycle PPQN |
-| `/` | PARAM: generate the 5-part song arc · STEP: toggle ACCENT · CLOCK: cycle clock source |
+| `/` | PARAM: **hold** to generate the 5-part song arc (a quick tap is ignored — safety) · STEP: toggle ACCENT · CLOCK: cycle clock source |
 | `Enter` | Start / stop transport |
 | `NumLock` | Cycle pages: PARAM → STEP → CLOCK → SYS |
 
@@ -199,9 +199,10 @@ become generative patterns:
 Wail patterns are 128 steps with few notes, each held and gliding into the
 next. These are the "mental wailing long notes".
 
-Holding `*` on PARAM rolls a fresh generated pattern into the current slot
-(a quick tap is deliberately ignored so a good pattern can't be overwritten
-by accident); `/` generates the 5-part arc.
+Holding `*` on PARAM rolls a fresh generated pattern into the current slot, and
+holding `/` rewrites the whole 32-pattern bank as the 5-part arc. Both are
+**hold-only** (a quick tap is deliberately ignored) so a good pattern — or the
+entire bank — can't be overwritten by accident.
 
 ---
 
@@ -224,7 +225,7 @@ BLUE, LILAC, FLAME, BONE, PAPER), picked on the SOUND page's COLORS row.
 | **+ / −** | PATTERN: toggle step · TRACK: cycle sound (8 bass/lead programs incl. WAVE wavetable) · SOUND/MIXER/TOOLS: adjust value |
 | **0** | PATTERN: clear step · TRACK: mute · SOUND/MIXER: reset |
 | **\*** (hold) | Roll a fresh pattern into the slot (tap safe) |
-| **/** | Regenerate the whole 32-pattern bank |
+| **/** | **Hold** to regenerate the whole 32-pattern bank (a quick tap is ignored — safety) |
 | **← →** | Step cursor (PATTERN/TOOLS) / mixer column (MIXER) |
 | **↑ ↓** | Track cursor (PATTERN/TRACK) / parameter row (SOUND) |
 | **Enter / NumLock** | Start/stop · cycle PATTERN→TRACK→SOUND→MIXER→TOOLS |
