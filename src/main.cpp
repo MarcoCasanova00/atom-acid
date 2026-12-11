@@ -156,6 +156,7 @@ inline void apply_gb_program(Voice& v, int which, int idx) {
 // head, and only when the step is not skipped.
 inline void groove_pulse(Runtime& rt) {
     GrooveState& gs = rt.gst;
+    if (!gs.running()) return; // stopped: never retrigger the held step
     const int step = gs.current_step();
     const int tps = std::max(1, gs.ticks_per_step(rt.ppqn.load()));
     const int tick = gs.step_tick_;
@@ -178,7 +179,7 @@ inline void groove_pulse(Runtime& rt) {
             const float vel = static_cast<float>(st.vel) / 127.0f;
             const bool accent = st.vel >= 112;
             if (t < kGBDrums) {
-                if (!gs.skip_[t] && st.ratchet == 1)
+                if (!gs.skip_[t])
                     rt.kit.trigger(t, gs.sound[t], gs.tune[t], vel);
             } else if (t == GB_BASS) {
                 rt.gbass.note_on(st.note, false, accent, vel);
@@ -421,6 +422,20 @@ constexpr long long kClockTimeoutMs = 700;
 [[maybe_unused]] void handle_groove_ui(Runtime& rt) {
     const int page = rt.page.load();
 
+    // Page transitions: PATTERN/TRACK cursors are tracks, SOUND/TOOLS cursors
+    // are rows and MIXER's is a column. Without this, the row a player left on
+    // SOUND would become the selected track after cycling back to PATTERN.
+    static int last_page = -1;
+    if (page != last_page) {
+        if (page == 0 || page == 1) {
+            rt.selected.store(std::clamp(rt.gst.curTrack, 0, kGBTracks - 1));
+            rt.sel_pad.store(std::clamp(rt.gst.curStep, 0, kGBSteps - 1));
+        } else if (page == 3) {
+            rt.selected.store(std::clamp(rt.gst.curTrack, 0, kGBTracks - 1));
+        }
+        last_page = page;
+    }
+
     // Transport toggle from keys (Enter/Space toggles rt.play).
     {
         static bool last_play = true;
@@ -465,10 +480,9 @@ constexpr long long kClockTimeoutMs = 700;
         std::lock_guard<std::mutex> lock(rt.mu);
         rt.gst.curBank = (rt.gst.curBank + bd + 4) % 4;
     }
-    if (rt.half_toggle.exchange(false)) {
-        std::lock_guard<std::mutex> lock(rt.mu);
-        rt.gst.half = !rt.gst.half;
-    }
+    // The groovebox has 4 banks x 8 patterns, so the acid box's 1-8/9-16 half
+    // flip has no slot here; consume it so the latch cannot linger.
+    (void)rt.half_toggle.exchange(false);
     // Generators: * (hold) rolls the current pattern, / regenerates the bank.
     if (rt.gen_roll.exchange(false)) {
         std::lock_guard<std::mutex> lock(rt.mu);
@@ -536,8 +550,9 @@ constexpr long long kClockTimeoutMs = 700;
         const int ps = rt.pat_set.exchange(-1);
         if (ps >= 0) rt.gst.curTrack = ps;
         const int t = rt.gst.curTrack;
-        const int nrows = (t < kGBDrums ? 3 : 5) + 1;
+        const int nrows = (t < kGBDrums ? 3 : 2) + 1;
         const int row = std::clamp(rt.selected.load(), 0, nrows - 1);
+        rt.selected.store(row); // keep the cursor inside the page
         if (row == nrows - 1) {
             if (dir != 0)
                 rt.gst.palette = (rt.gst.palette + dir + kBit1PaletteCount) %
@@ -557,7 +572,7 @@ constexpr long long kClockTimeoutMs = 700;
                 rt.gst.level[t] = std::clamp(
                     resetCmd ? 0.85f : rt.gst.level[t] + dir * 0.05f, 0.0f, 1.5f);
             }
-        } else if (row == 4 && (dir != 0 || resetCmd)) {
+        } else if (row == 1 && (dir != 0 || resetCmd)) {
             rt.gst.level[t] = std::clamp(
                 resetCmd ? 0.8f : rt.gst.level[t] + dir * 0.05f, 0.0f, 1.5f);
         }
@@ -568,6 +583,7 @@ constexpr long long kClockTimeoutMs = 700;
     const int ps = rt.pat_set.exchange(-1);
     if (ps >= 0) rt.selected.store(ps);
     const int col = std::clamp(rt.selected.load(), 0, kGBTracks + 1);
+    rt.selected.store(col); // keep the cursor inside the mixer
     if (dir != 0 || resetCmd) {
         const float delta = resetCmd ? -100.0f : static_cast<float>(dir) * 0.05f;
         if (col < kGBTracks) {
@@ -591,15 +607,13 @@ constexpr long long kClockTimeoutMs = 700;
 [[maybe_unused]] void handle_groove_tools(Runtime& rt) {
     std::lock_guard<std::mutex> lock(rt.mu);
     const int ps = rt.pat_set.exchange(-1);
-    if (ps >= 0) {
-        rt.gst.curTrack = ps;
-        rt.selected.store(ps);
-    }
+    if (ps >= 0 && ps < kGBDrums) rt.gst.curTrack = ps;
     const int t = std::clamp(rt.gst.curTrack, 0, kGBDrums - 1);
     const int row = std::clamp(rt.selected.load(), 0, 2);
     const int s = std::clamp(rt.sel_pad.load(), 0, kGBSteps - 1);
     rt.gst.curTrack = t;
     rt.gst.curStep = s;
+    rt.selected.store(row); // keep the cursor inside the page
     const int n = rt.inc.exchange(0);
     const int d = rt.dec.exchange(0);
     const int dir = n - d;
@@ -1064,10 +1078,11 @@ struct AlsaAudio {
     // Groovebox render: drum kit + bass/lead synth through the shared FX.
     template <typename Sample>
     void render_groove(Runtime& rt, std::vector<Sample>& buf, float scale) {
+        // The caller (run()) already holds rt.mu for the whole period, so the
+        // transport cannot retrigger a voice while it is being rendered.
         float echo_mix = 0.0f, rev_mix = 0.0f, master = 0.95f;
         float bass_gain = 0.85f, lead_gain = 0.80f;
         {
-            std::lock_guard<std::mutex> lock(rt.mu);
             rt.kit.apply_gains(rt.gst.level, rt.gst.mute);
             master = rt.gst.master;
             bass_gain = rt.gst.level[GB_BASS];
@@ -1887,6 +1902,7 @@ int run_groove_target(Runtime& rt) {
         std::lock_guard<std::mutex> lock(rt.mu);
         GrooveUIState ui;
         ui.bpm = static_cast<int>(rt.base_bpm.load());
+        ui.track = rt.gst.curTrack;
         ui.curPat = rt.gst.pattern_of();
         draw_groove_screen(fb, rt.gst, rt.kit, ui);
         fb.flush();
@@ -1909,10 +1925,12 @@ int run_groove_target(Runtime& rt) {
         handle_groove_ui(rt);
         const auto now = std::chrono::steady_clock::now();
         if (!external_active(rt)) {
-            // Resume from an external STOP, like the acid box.
+            // First boot: start on the downbeat. cont() produces no tick-0
+            // pulse, so it would begin on step 1 and skip the first kick.
             if (rt.play.load() && !rt.gst.running()) {
                 std::lock_guard<std::mutex> lock(rt.mu);
-                rt.gst.cont();
+                rt.gst.start();
+                groove_pulse(rt);
             }
             const float b = rt.base_bpm.load();
             const float q = static_cast<float>(rt.ppqn.load());
@@ -1935,13 +1953,21 @@ int run_groove_target(Runtime& rt) {
             }
             GrooveUIState ui;
             ui.page = rt.page.load();
-            ui.selRow = std::max(0, rt.selected.load());
-            // SOUND page rows are bounded (3/5 params + COLORS); keep the
-            // highlight inside them when a rapid UP pushed the cursor above.
-            if (ui.page == 2)
-                ui.selRow = std::min(ui.selRow,
-                    (snap.curTrack < kGBDrums ? 3 : 5));
-            ui.selCol = std::max(0, rt.sel_pad.load());
+            ui.track = snap.curTrack;
+            const int sel = rt.selected.load();
+            const int pad = std::max(0, rt.sel_pad.load());
+            if (ui.page == 2) {
+                // SOUND: selRow is the parameter row (3 drum / 2 melodic, +COLORS)
+                ui.selRow = std::clamp(sel, 0,
+                    (snap.curTrack < kGBDrums ? 3 : 2));
+            } else if (ui.page == 4) {
+                ui.selRow = std::clamp(sel, 0, 2); // TOOLS row
+            } else {
+                ui.selRow = std::clamp(sel, 0, kGBTracks - 1);
+            }
+            // MIXER edits the selected column; elsewhere the column is the step.
+            ui.selCol = (ui.page == 3) ? std::clamp(sel, 0, kGBTracks + 1)
+                                       : std::clamp(pad, 0, kGBSteps - 1);
             ui.bpm = static_cast<int>(rt.base_bpm.load());
             ui.playing = rt.gst.running();
             ui.external = external_active(rt);

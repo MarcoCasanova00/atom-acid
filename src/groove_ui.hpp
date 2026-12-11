@@ -15,9 +15,10 @@
 namespace acid {
 
 struct GrooveUIState {
-    int page = 0;         // 0 PATTERN, 1 TRACK, 2 SOUND, 3 MIXER
-    int selRow = 0;       // track cursor / row cursor
-    int selCol = 0;       // step cursor / mixer column
+    int page = 0;         // 0 PATTERN, 1 TRACK, 2 SOUND, 3 MIXER, 4 TOOLS
+    int track = 0;        // curTrack (the instrument being edited)
+    int selRow = 0;       // track cursor (PATTERN/TRACK) / row (SOUND/TOOLS)
+    int selCol = 0;       // step cursor (PATTERN/TOOLS) / mixer column
     int bpm = 130;        // displayed tempo
     bool playing = false;
     bool external = false;
@@ -151,24 +152,21 @@ inline void draw_gb_sound(Canvas& c, const GrooveState& gs, const DrumKit& kit,
                           const GrooveUIState& ui) {
     const int W = c.w;
     char buf[96];
-    std::snprintf(buf, sizeof(buf), "SOUND  [%s]", gb_track_name(ui.selRow));
+    std::snprintf(buf, sizeof(buf), "SOUND  [%s]", gb_track_name(ui.track));
     gb_header(c, buf, ui.curPat, ui.bpm);
-    const bool drum = ui.selRow < kGBDrums;
-    const int nrows = (drum ? 3 : 5) + 1; // + COLORS row
+    const bool drum = ui.track < kGBDrums;
+    const int nrows = (drum ? 3 : 2) + 1; // + COLORS row
     const int y0 = 52, rh = 62;
     struct Row { const char* label; float v; float vmax; int iv; };
     Row rows[6];
     if (drum) {
-        rows[0] = {"SOUND", 0, 0, gs.sound[ui.selRow]};
-        rows[1] = {"TUNE", static_cast<float>(gs.tune[ui.selRow] + 24), 48,
-                   gs.tune[ui.selRow] + 24};
-        rows[2] = {"LEVEL", gs.level[ui.selRow], 1.5f, 0};
+        rows[0] = {"SOUND", 0, 0, gs.sound[ui.track]};
+        rows[1] = {"TUNE", static_cast<float>(gs.tune[ui.track] + 24), 48,
+                   gs.tune[ui.track] + 24};
+        rows[2] = {"LEVEL", gs.level[ui.track], 1.5f, 0};
     } else {
-        rows[0] = {"PROGRAM", 0, 0, gs.sound[ui.selRow]};
-        rows[1] = {"CUTOFF", 0.6f, 1.0f, 0};
-        rows[2] = {"RESO", 0.6f, 1.0f, 0};
-        rows[3] = {"DECAY", 0.5f, 1.0f, 0};
-        rows[4] = {"LEVEL", gs.level[ui.selRow], 1.5f, 0};
+        rows[0] = {"PROGRAM", 0, 0, gs.sound[ui.track]};
+        rows[1] = {"LEVEL", gs.level[ui.track], 1.5f, 0};
     }
     rows[nrows - 1] = {"COLORS", 0, 0, gs.palette};
     for (int r = 0; r < nrows; ++r) {
@@ -183,7 +181,7 @@ inline void draw_gb_sound(Canvas& c, const GrooveState& gs, const DrumKit& kit,
         }
         if (r == 0) {
             const char* nm = drum ? kit.sound_name(rows[r].iv)
-                                  : gb_program_name(ui.selRow, rows[r].iv);
+                                  : gb_program_name(ui.track, rows[r].iv);
             c.text(300, y + 16, nm, sel ? 0 : 5, 2);
         } else if (drum && r == 1) {
             std::snprintf(buf, sizeof(buf), "%+d", rows[r].iv - 24);
@@ -236,9 +234,9 @@ inline void draw_gb_tools(Canvas& c, const GrooveState& gs, const DrumKit&,
     const int W = c.w;
     char buf[96];
     std::snprintf(buf, sizeof(buf), "TOOLS  [%s  S%02d]",
-                  gb_track_name(ui.selRow), ui.selCol + 1);
+                  gb_track_name(ui.track), ui.selCol + 1);
     gb_header(c, buf, ui.curPat, ui.bpm);
-    const auto& st = gs.pats[ui.curPat][ui.selRow][ui.selCol];
+    const auto& st = gs.pats[ui.curPat][ui.track][ui.selCol];
     const int y0 = 70, rh = 100;
     const char* labels[3] = {"RATCHET", "CHANCE", "SWING"};
     int vals[3] = {st.ratchet, st.chance, gs.swing};

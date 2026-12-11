@@ -217,20 +217,20 @@ def build(workdir):
     story.append(P("Keypad", "h2"))
     story.append(kv_table([
         ("KP1–8", "PATTERN: select pattern 1–8 · TRACK/SOUND/MIXER: select track."),
-        ("+/ −", "PATTERN: toggle the step under the cursor · TRACK: cycle the sound · SOUND/MIXER: adjust the value."),
-        ("0", "PATTERN: clear step · TRACK: mute · SOUND/MIXER: reset the value."),
+        ("+/ −", "PATTERN: toggle the step under the cursor · TRACK: cycle the sound · SOUND/MIXER/TOOLS: adjust the value."),
+        ("0", "PATTERN: clear step · TRACK: mute · SOUND/MIXER/TOOLS: reset the value."),
         ("* (hold)", "Roll a fresh pattern into the current slot (tap is safe)."),
         ("/", "Regenerate the whole 32-pattern bank."),
-        ("Left/Right", "Step cursor (PATTERN) or mixer column (MIXER)."),
-        ("Up/Down", "Track cursor (PATTERN/TRACK) or parameter row (SOUND)."),
+        ("Left/Right", "Step cursor (PATTERN/TOOLS) or mixer column (MIXER)."),
+        ("Up/Down", "Track cursor (PATTERN/TRACK) or parameter row (SOUND/TOOLS)."),
         ("Enter / NumLock", "Start/stop · cycle the five pages (PATTERN→TRACK→SOUND→MIXER→TOOLS)."),
-        ("Ctrl+C/V/X", "Bank previous/next and slot half flip (as in ACID mode)."),
+        ("Ctrl+C/V/X", "Bank previous/next (the acid box's 1-8/9-16 half flip does not apply here)."),
     ]))
     story.append(P("Pages", "h2"))
     story.append(kv_table([
         ("PATTERN", "8×16 1-bit grid; velocity = dither density; level tick under each drum; ratchet dots and chance tick per drum cell."),
-        ("TRACK", "Per-track sound choice (108 kit sounds / 4 bass + 4 lead programs), tune, mute."),
-        ("SOUND", "Sound/level parameter rows plus the COLORS palette row (8 bass/lead programs, incl. WAVE wavetable)."),
+        ("TRACK", "Per-track sound choice (108 kit sounds / 8 bass + 8 lead programs), tune, mute."),
+        ("SOUND", "SOUND/TUNE/LEVEL for drums; PROGRAM/LEVEL for melodic tracks; plus the COLORS palette row (8 bass/lead programs, incl. WAVE wavetable)."),
         ("MIXER", "1-bit faders per track + master + FX send, with peak markers."),
         ("TOOLS", "Per-step ratchet (1-4) and chance (0-100%) for the selected drum cell, plus global swing (0-75%)."),
     ]))

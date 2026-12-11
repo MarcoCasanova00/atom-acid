@@ -2,3 +2,4 @@ build/
 *.o
 *.wav
 *.ppm
+src/x11_canvas.hpp

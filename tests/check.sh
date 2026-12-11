@@ -260,6 +260,31 @@ int main() {
     assert(gs2.swing == 25);
     assert(gs2.pats[3][GB_KICK][7].chance == 60);
     assert(gs2.pats[3][GB_KICK][7].ratchet == 4);
+    // pattern addressing is 4 banks x 8 and round-trips exactly (a half-flip
+    // term used to push this past kGBPatterns and overlap banks)
+    GrooveState pt;
+    for (int p = 0; p < kGBPatterns; ++p) {
+        pt.set_pattern(p);
+        assert(pt.pattern_of() == p);
+    }
+    // sound indices above 63 (the kit has 108) and chance/ratchet on a
+    // currently-off step must survive a save/load
+    gs.sound[GB_PERC] = 100;
+    gs.curBank = 3; gs.curPat = 5; // pattern 29
+    gs.pats[5][GB_CHAT][4] = {false, 90, 36, 25, 3};
+    assert(save_groove_bank(gs));
+    GrooveState gs3;
+    assert(load_groove_bank(gs3));
+    assert(gs3.sound[GB_PERC] == 100);
+    assert(gs3.pattern_of() == 29);
+    assert(gs3.pats[5][GB_CHAT][4].chance == 25);
+    assert(gs3.pats[5][GB_CHAT][4].ratchet == 3);
+    // a valid, completely empty bank must load instead of regenerating
+    GrooveState emp;
+    for (int p = 0; p < kGBPatterns; ++p) emp.clear_pattern(p);
+    assert(save_groove_bank(emp));
+    GrooveState emp2;
+    assert(load_groove_bank(emp2));
     assert(std::strcmp(gb_palette_name(0), "NIGHT") == 0);
     assert(kBit1PaletteCount == 8);
     // wavetable oscillator: 8 tables generated, programs map to them
@@ -297,24 +322,52 @@ int main() {
         vpeak = std::max(vpeak, std::abs(s));
     }
     assert(vpeak > 0.01f);
-    // ratchet count helper
-    assert(gb_ratchet_count(1, 0, 6) == 1);
-    assert(gb_ratchet_count(1, 5, 6) == 0);
-    assert(gb_ratchet_count(4, 0, 6) == 1);
-    assert(gb_ratchet_count(4, 3, 6) == 2);
-    assert(gb_ratchet_count(4, 5, 6) == 4);
-    // swing shifts odd steps later: 24 ppqn, swing 50 -> odd steps take
-    // 7 ticks instead of 6; 16 steps consume >= 104 ticks.
+    // ratchet count helper: r hits per step, the first on the step head
+    for (int r = 1; r <= 4; ++r) {
+        assert(gb_ratchet_count(r, 0, 6) == 1);
+        assert(gb_ratchet_count(r, 5, 6) == r);
+        int hits = 0, prev = 0;
+        for (int t = 0; t < 6; ++t) {
+            const int now = gb_ratchet_count(r, t, 6);
+            assert(now >= prev);
+            if (now > prev) ++hits;
+            prev = now;
+        }
+        assert(hits == r);
+    }
+    // start() clears a stale sub-tick (the first step must not be swallowed)
+    // and a stopped clock never advances the transport
+    GrooveState gsr;
+    gsr.step_tick_ = 5;
+    gsr.start();
+    assert(gsr.step_tick_ == 0 && gsr.loop_ == 0);
+    gsr.stop();
+    for (int i = 0; i < 10; ++i) gsr.clock(24, [](int) {});
+    assert(!gsr.running() && gsr.step_tick_ == 0);
+    // swing delays the onset of odd steps (long-short), not the reverse
     GrooveState gsw;
     gsw.start();
     gsw.swing = 50;
+    int call = 0, at1 = -1, at2 = -1;
+    for (int i = 0; i < 40 && at2 < 0; ++i) {
+        ++call;
+        gsw.clock(24, [&](int s) {
+            if (s == 1 && at1 < 0) at1 = call;
+            if (s == 2 && at2 < 0) at2 = call;
+        });
+    }
+    assert(at1 == 8 && at2 - at1 == 6);
+    // a full 16-step bar at swing 50 consumes 112 ticks
+    GrooveState gsw2;
+    gsw2.start();
+    gsw2.swing = 50;
     int fired2 = 0, consumed = 0;
     for (int i = 0; i < 120 && fired2 < 16; ++i) {
         consumed = i + 1;
-        if (gsw.clock(24, [&](int) {})) ++fired2;
+        if (gsw2.clock(24, [&](int) {})) ++fired2;
     }
     assert(fired2 == 16);
-    assert(consumed >= 104 && consumed <= 112);
+    assert(consumed == 112);
     // keypad groove mapping: KP1-8 select pattern on PATTERN page,
     // KP9/. move step cursor, +/- toggle, KP0 clear, * hold rolls.
     std::atomic<int> sel{0}, inc{0}, dec{0}, page{2}, pset{-1}, pad{-1};
@@ -344,11 +397,15 @@ int main() {
     keypad_key(t, KEY_KP3, 1); assert(pset.load() == 2);
     keypad_key(t, KEY_KPPLUS, 1); assert(inc.load() == 2);
     keypad_key(t, KEY_KP0, 1); assert(rst.load());
-    // UI renders all four pages to a PPM without crashing
+    // UI renders all five pages (incl. TOOLS) without crashing, including a
+    // melodic track whose SOUND row cursor differs from the track index
     PpmCanvas cv(800, 480);
     GrooveUIState ui;
-    for (int p = 0; p < 4; ++p) {
+    for (int p = 0; p < 5; ++p) {
         ui.page = p;
+        ui.track = (p == 2) ? GB_BASS : GB_KICK;
+        ui.selRow = (p == 2 || p == 4) ? 1 : ui.track;
+        ui.selCol = 3;
         draw_groove_screen(cv, gs, kit, ui);
     }
     assert(cv.save("/tmp/atom-acid-groove-screen.ppm"));
@@ -358,5 +415,45 @@ int main() {
 CPP
 ATOM_GROOVE_BANK=/tmp/atom-acid-groove-regress.dat /tmp/atom-acid-groove-regress
 rm -f /tmp/atom-acid-groove-regress.dat /tmp/atom-acid-groove-screen.ppm
+
+echo "== groovebox transport gate (stopped must stay silent)"
+g++ -O2 -std=c++17 -I src -x c++ -o /tmp/atom-acid-groove-pulse - <<'CPP'
+#define main atom_acid_sim_main
+#include "main.cpp"
+#undef main
+#include <cassert>
+#include <cstdio>
+int main() {
+    Runtime rt;
+    assert(rt.kit.load("data/drumkit.bin"));
+    rt.kit.set_rate(44100.0f);
+    rt.gst.set_pattern(0);
+    rt.gst.pats[0][GB_KICK][0] = {true, 100, 36};
+    rt.gst.sound[GB_KICK] = 0;
+    // stopped at boot: an incoming pulse (external clock) must stay silent
+    groove_pulse(rt);
+    float peak = 0.0f;
+    for (int i = 0; i < 22050; ++i) peak = std::max(peak, std::abs(rt.kit.next()));
+    assert(peak == 0.0f);
+    // a stale sub-tick must not swallow the first step after start()
+    rt.gst.step_tick_ = 5;
+    rt.gst.start();
+    groove_pulse(rt);
+    peak = 0.0f;
+    for (int i = 0; i < 22050; ++i) peak = std::max(peak, std::abs(rt.kit.next()));
+    assert(peak > 0.01f);
+    // stopped: further clock pulses must not retrigger the held step
+    rt.gst.stop();
+    rt.kit.note_off_all();
+    for (int i = 0; i < 100; ++i) groove_pulse(rt);
+    peak = 0.0f;
+    for (int i = 0; i < 22050; ++i) peak = std::max(peak, std::abs(rt.kit.next()));
+    assert(peak == 0.0f);
+    std::puts("transport gate ok");
+    return 0;
+}
+CPP
+/tmp/atom-acid-groove-pulse
+rm -f /tmp/atom-acid-groove-pulse
 
 echo "ALL CHECKS PASSED"

@@ -108,10 +108,12 @@ inline void keypad_groove_key(KeypadTarget& t, bool ctrl_held,
     }
     case KEY_UP: case KEY_DOWN: {
         const int dir = (code == KEY_UP) ? 1 : -1;
-        if (page == 0 || page == 3) {
+        if (page == 0) {
             if (t.selected) t.selected->store((t.selected->load() + dir + 8) % 8);
+        } else if (page == 3) {
+            if (t.selected) t.selected->store((t.selected->load() + dir + 10) % 10);
         } else if (page == 2 || page == 4) {
-            // row cursor: clamped by the handler (3 or 5/6 rows)
+            // row cursor: clamped by the handler (3 drum / 2 melodic / 3 tools)
             if (t.selected) t.selected->store(std::max(0, t.selected->load() + dir));
         } else if (t.selected) {
             t.selected->store((t.selected->load() + dir + 8) % 8);

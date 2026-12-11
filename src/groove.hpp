@@ -28,7 +28,7 @@ constexpr int kGBDrums = 6;      // KICK..PERC use samples; BASS/LEAD are synths
 enum GBPart { GB_KICK = 0, GB_SNARE, GB_CLAP, GB_CHAT, GB_OHAT, GB_PERC,
               GB_BASS, GB_LEAD };
 
-constexpr int kGBPatterns = 32;  // A01..D08 (+ half flip)
+constexpr int kGBPatterns = 32;  // 4 banks × 8 patterns (A01..D08)
 constexpr int kGBSteps = 16;
 
 inline const char* gb_track_name(int t) {
@@ -58,9 +58,8 @@ struct GrooveState {
     float master = 0.95f;
     float fxSend = 0.30f;         // 0..1 -> reverb/echo mix scale
 
-    int curPat = 0;               // 0..31
-    int curBank = 0;              // 0..3
-    bool half = false;            // slot 1-8 vs 9-16
+    int curPat = 0;               // slot 0..7 inside the current bank
+    int curBank = 0;              // 0..3 (A..D)
     int curTrack = GB_KICK;       // UI cursor row
     int curStep = 0;              // UI cursor column
     int palette = 0;              // 1-bit palette index (0..7)
@@ -75,8 +74,14 @@ struct GrooveState {
     int step_tick_ = 0;           // tick within the current step (ratchet)
     int loop_ = 0;                // pattern loop counter (chance determinism)
 
-    int pattern_of() const { return curBank * 8 + (half ? 8 : 0) + curPat; }
-    void set_pattern(int p) { curPat = p % 8; half = (p / 8) & 1; curBank = (p / 8) >> 1; }
+    int pattern_of() const {
+        return std::clamp(curBank * 8 + curPat, 0, kGBPatterns - 1);
+    }
+    void set_pattern(int p) {
+        p = ((p % kGBPatterns) + kGBPatterns) % kGBPatterns;
+        curBank = p / 8;
+        curPat = p % 8;
+    }
 
     void clear_pattern(int p) {
         if (p < 0 || p >= kGBPatterns) return;
@@ -87,8 +92,14 @@ struct GrooveState {
     const Step& step(int track, int s) const { return pats[pattern_of()][track][s % kGBSteps]; }
 
     // ---- transport (same semantics as the acid Sequencer) ----
-    void start() { tick_ = 0; step_ = 0; running_ = true; armed_ = false; }
-    void arm_start() { tick_ = 0; step_ = 0; running_ = true; armed_ = true; }
+    void start() {
+        tick_ = 0; step_ = 0; step_tick_ = 0; loop_ = 0;
+        running_ = true; armed_ = false;
+    }
+    void arm_start() {
+        tick_ = 0; step_ = 0; step_tick_ = 0; loop_ = 0;
+        running_ = true; armed_ = true;
+    }
     void stop() { running_ = false; armed_ = false; }
     void cont() { running_ = true; armed_ = false; }
     bool running() const { return running_; }
@@ -106,8 +117,14 @@ struct GrooveState {
                       on_step(0); return true; }
         ++tick_;
         ++step_tick_;
-        // Swing shifts odd steps later by swing ticks (0..75% of a 16th).
-        const int thresh = tps + ((step_ & 1) ? (tps * swing) / 200 : 0);
+        // Swing delays the onset of every odd 16th, so the step that just
+        // finished must be even (the next one is the off-beat). 0..75 maps
+        // to 0..half a step; at least one tick for any nonzero setting, or
+        // low values would be inaudible at 24 PPQN.
+        const int sw = std::clamp(swing, 0, 75);
+        const int swing_delay = (sw > 0 && (step_ & 1) == 0)
+            ? std::max(1, (tps * sw + 75) / 150) : 0;
+        const int thresh = tps + swing_delay;
         if (tick_ < thresh) return false;
         tick_ = 0;
         step_ = (step_ + 1) % kGBSteps;
@@ -449,11 +466,13 @@ inline const char* gb_program_name(int which, int idx) {
 }
 
 // Number of sub-hits of a ratcheted step that fall on or before tick t
-// (t in 0..tps). Pure function, used by the transport and tests.
+// (t in 0..tps). Sub-hit k is at tick k*tps/r, so the count is
+// floor(t*r/tps)+1: at tick 0 exactly one hit has landed for every r.
+// Pure function, used by the transport and tests.
 inline int gb_ratchet_count(int ratchet, int t, int tps) {
     const int r = std::clamp(ratchet, 1, 4);
-    if (r == 1) return t == 0 ? 1 : 0;
-    const int total = r * (std::max(1, t) + 1) / std::max(1, tps);
+    if (t < 0) return 0;
+    const int total = 1 + (t * r) / std::max(1, tps);
     return std::clamp(total, 0, r);
 }
 
@@ -593,11 +612,11 @@ inline bool save_groove_bank(const GrooveState& gs) {
         for (int t = 0; t < kGBDrums; ++t)
             for (int s = 0; s < kGBSteps; ++s) {
                 const auto& st = gs.pats[p][t][s];
-                if (st.on && (st.chance != 100 || st.ratchet != 1))
+                if (st.chance != 100 || st.ratchet != 1)
                     std::fprintf(f, "R %d %d %d %d %d\n", p, t, s,
                                  st.chance, st.ratchet);
             }
-    std::fprintf(f, "C %d %d %d\n", gs.curPat, gs.curTrack, gs.curStep);
+    std::fprintf(f, "C %d %d %d\n", gs.pattern_of(), gs.curTrack, gs.curStep);
     if (std::fflush(f) != 0 || std::ferror(f)) { std::fclose(f); return false; }
     // Make the rename durable against power cuts, like the acid bank.
     const int fd = ::fileno(f);
@@ -615,7 +634,9 @@ inline bool load_groove_bank(GrooveState& gs) {
     while (std::fgets(line, sizeof(line), f)) {
         char tag = 0;
         if (std::sscanf(line, " %c", &tag) != 1) continue;
-        if (tag == 'P') {
+        if (tag == 'G') {
+            ok = true;  // valid "GROOVE 1" header, even if no step is on
+        } else if (tag == 'P') {
             int p, t, s, on, vel, note;
             if (std::sscanf(line, "P %d %d %d %d %d %d",
                             &p, &t, &s, &on, &vel, &note) == 6 &&
@@ -633,7 +654,7 @@ inline bool load_groove_bank(GrooveState& gs) {
             if (std::sscanf(line, "T %d %d %d %d %d",
                             &t, &sound, &tune, &mute, &lev) == 5 &&
                 t >= 0 && t < kGBTracks) {
-                gs.sound[t] = std::clamp(sound, 0, 63);
+                gs.sound[t] = std::clamp(sound, 0, 255);
                 gs.tune[t] = std::clamp(tune, -24, 24);
                 gs.mute[t] = mute != 0;
                 gs.level[t] = std::clamp(static_cast<float>(lev) / 100.0f,
@@ -671,7 +692,7 @@ inline bool load_groove_bank(GrooveState& gs) {
         } else if (tag == 'C') {
             int p, t, s;
             if (std::sscanf(line, "C %d %d %d", &p, &t, &s) == 3) {
-                gs.curPat = std::clamp(p, 0, kGBPatterns - 1);
+                gs.set_pattern(p);
                 gs.curTrack = std::clamp(t, 0, kGBTracks - 1);
                 gs.curStep = std::clamp(s, 0, kGBSteps - 1);
             }

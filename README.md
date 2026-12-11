@@ -219,7 +219,7 @@ BLUE, LILAC, FLAME, BONE, PAPER), picked on the SOUND page's COLORS row.
 | **← →** | Step cursor (PATTERN/TOOLS) / mixer column (MIXER) |
 | **↑ ↓** | Track cursor (PATTERN/TRACK) / parameter row (SOUND) |
 | **Enter / NumLock** | Start/stop · cycle PATTERN→TRACK→SOUND→MIXER→TOOLS |
-| **Ctrl+C/V/X** | Bank previous/next · slot half flip (as in ACID mode) |
+| **Ctrl+C/V/X** | Bank previous/next (the acid box's 1-8/9-16 half flip does not apply here) |
 
 ### TOOLS page (ratchet / chance / swing)
 
@@ -229,7 +229,7 @@ Pick a drum track (KP1-8) and step (←→), then:
 |---|---|---|
 | RATCHET | 1–4 hits per step (fills the step) | 1 |
 | CHANCE | probability the step sounds each loop (deterministic, stays groovy) | 100% |
-| SWING | shift every off-beat 16th later (global, 0–75%) | 0 |
+| SWING | shift every off-beat 16th later (global, amount 0–75) | 0 |
 
 On the PATTERN page, ratchets show as dots on the cell and a reduced chance
 as a side tick.
