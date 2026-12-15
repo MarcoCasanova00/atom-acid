@@ -993,7 +993,21 @@ std::string backup_path(const std::string& path) { return path + ".bak"; }
 }
 
 // ---- simulated backend: proves the DSP, sequencer and screen without hardware ----
+// Atom CPUs pay a large penalty on denormal floats (long filter/reverb tails
+// decaying toward 1e-40). Flush-to-zero + denormals-are-zero make those values
+// free. MXCSR is per-thread, so every thread that renders audio sets it before
+// it starts. On non-x86 this is a no-op.
+inline void enable_denormal_flush() {
+#if defined(__i386__) || defined(__x86_64__)
+    unsigned int csr = 0;
+    __asm__ __volatile__("stmxcsr %0" : "=m"(csr));
+    csr |= 0x8040u;  // FTZ (bit 15) | DAZ (bit 6)
+    __asm__ __volatile__("ldmxcsr %0" : : "m"(csr));
+#endif
+}
+
 [[maybe_unused]] int run_sim(int seconds, const char* wav_path, const char* ppm_path) {
+    enable_denormal_flush();
     Runtime rt;
     constexpr int rate = 44100;
     rt.voice.sample_rate = static_cast<float>(rate);
@@ -1746,7 +1760,7 @@ int run_target(Runtime& rt) {
         draw_screen(fb, rt.seq, vs);
         fb.flush();
     }
-    std::thread audio_thread([&] { audio.run(rt); });
+    std::thread audio_thread([&] { enable_denormal_flush(); audio.run(rt); });
     std::thread midi_thread([&] { run_midi(rt); });
 
     // Keyboard/keypad controller (USB numpad or laptop keyboard).
@@ -1936,7 +1950,7 @@ int run_groove_target(Runtime& rt) {
         draw_groove_screen(fb, rt.gst, rt.kit, ui);
         fb.flush();
     }
-    std::thread audio_thread([&] { audio.run(rt); });
+    std::thread audio_thread([&] { enable_denormal_flush(); audio.run(rt); });
     std::thread midi_thread([&] { run_midi(rt); });
 
     KeypadTarget kt{&rt.selected, &rt.play, &rt.inc, &rt.dec, &rt.page,
@@ -2028,6 +2042,7 @@ void on_signal(int) {
 }
 
 int main(int argc, char** argv) {
+    enable_denormal_flush();  // this thread does float DSP in the sim path
 #ifdef USE_ALSA
     Runtime rt;
     const bool had_bank = load_bank(rt);
