@@ -181,7 +181,15 @@ python3 tools/import_td3.py bank.sqs --list     # preview without writing
   — playback pitch is exact
 - `--install` replaces the live bank (`ATOM_ACID_BANK`, else
   `~/.atom-acid/patterns.dat`) and keeps the previous one as `.bak`; the
-  default writes `build/td3-patterns.dat` for inspection first
+  default writes `data/td3-patterns.dat`
+- The AZS Vol.1 bank, already converted, ships in the repo as
+  `data/td3-patterns.dat` — on the Atom just copy it over the live bank:
+  `cp data/td3-patterns.dat ~/.atom-acid/patterns.dat`
+- TD-3 pitch/accent/slide are a *packed* per-note list (rests and ties
+  consume no entry), not step-indexed. This was verified against all 64 AZS
+  Synthtribe screenshots: 851 notes, 0 pitch/accent/rest errors. Triplet
+  patterns keep their note sequence and count, but play at 16th-note spacing
+  (the sequencer has no triplet timing mode)
 
 ---
 
