@@ -3,7 +3,3 @@ build/
 *.wav
 *.ppm
 __pycache__/
-# Optional groovebox wavetable pack (proprietary source data; rebuild with
-# tools/build_wavetables.py). The built-in tables work without it.
-data/wavetables.bin
-data/wavetables.bin.txt

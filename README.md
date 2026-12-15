@@ -267,9 +267,9 @@ python3 tools/build_wavetables.py --src /path/to/wavetable-collection -o data/wa
 Serum-style tables (2048-sample frames) and single-cycle WAVs are both
 handled; a `wavetables.bin.txt` manifest lists what went in. The pack is
 loaded from `data/wavetables.bin`, an install path, or `$HOME/.atom-acid/`,
-overridable with `ATOM_WAVETABLES`. The pack is ~12 KB and is intentionally
-**not committed** (see `.gitignore`) — copy it to the Atom alongside
-`drumkit.bin` if you want it there. The acid voice is unaffected: it never
+overridable with `ATOM_WAVETABLES`. The pack is ~12 KB and ships in
+`data/wavetables.bin` alongside `drumkit.bin` — just clone/pull and it is
+there. The acid voice is unaffected: it never
 uses wavetables.
 
 ### TOOLS page (ratchet / chance / swing)

@@ -1,0 +1,26 @@
+# atom-acid wavetable pack
+# index  name         source
+ 0  VIR SUB      cycle 734 samples @ 48000 Hz  Access Virus - C_TI/Virus_WT_001.wav
+ 1  VIR ACID     cycle 183 samples @ 48000 Hz  Access Virus - C_TI/Virus_WT_128.wav
+ 2  VIR HYPER    cycle 26 samples @ 48000 Hz  Access Virus - C_TI/Virus_WT_176.wav
+ 3  VIR SYNC     cycle 172 samples @ 48000 Hz  Access Virus - C_TI/Virus_WT_077.wav
+ 4  VIR FORMANT  cycle 183 samples @ 48000 Hz  Access Virus - C_TI/Virus_WT_090.wav
+ 5  VIR HARSH    cycle 183 samples @ 48000 Hz  Access Virus - C_TI/Virus_WT_068.wav
+ 6  VIR DARK     cycle 183 samples @ 48000 Hz  Access Virus - C_TI/Virus_WT_093.wav
+ 7  VIR BRIGHT   cycle 41 samples @ 48000 Hz  Access Virus - C_TI/Virus_WT_197.wav
+ 8  MS BASS1     cycle 670 samples @ 44100 Hz  Korg MS-2000/DWGS/52 Bass1-C1.wav
+ 9  MS BASS3     cycle 674 samples @ 44100 Hz  Korg MS-2000/DWGS/54 Bass3-C1.wav
+10  MS BELL1     cycle 674 samples @ 44100 Hz  Korg MS-2000/DWGS/57 Bell1-C1.wav
+11  MS BELL3     cycle 674 samples @ 44100 Hz  Korg MS-2000/DWGS/59 Bell3-C1.wav
+12  MS VOICE1    cycle 674 samples @ 44100 Hz  Korg MS-2000/DWGS/61 Voice1-C1.wav
+13  MS CLAV      cycle 674 samples @ 44100 Hz  Korg MS-2000/DWGS/47 Clav1-C1.wav
+14  MS DIGI2     cycle 674 samples @ 44100 Hz  Korg MS-2000/DWGS/28 Digi2-C1.wav
+15  MS WAVE5     cycle 674 samples @ 44100 Hz  Korg MS-2000/DWGS/19 SynWave5-C1.wav
+16  ANI AAH      serum frame 9/16        Animoog - sciencefacts/AC-MaleAahVox.wav
+17  ANI OOH      serum frame 9/16        Animoog - sciencefacts/AC-FemOohVox.wav
+18  ANI VOWEL    serum frame 9/16        Animoog - sciencefacts/AC-Vowels.wav
+19  ANI RESO     serum frame 9/16        Animoog - sciencefacts/DigitalResonator.wav
+20  MASS ACID    serum frame 17/32       Massive 3-Analog-Electric - N4N4KI/02-Acid.wav
+21  MASS SCREAM  serum frame 7/13        Massive 3-Analog-Electric - N4N4KI/12-Screamer.wav
+22  MASS FORM    serum frame 10/19       Massive 4-Digital-Hybrid - N4N4KI/08-Formant Saw.wav
+23  GROWL        serum frame 17/32       Spectral Growl Wavetables Vol 1/Spectral Growl 005.wav
