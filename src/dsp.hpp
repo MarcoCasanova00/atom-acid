@@ -13,6 +13,10 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
 #include <vector>
 
 namespace acid {
@@ -203,13 +207,18 @@ struct Ladder {
 };
 
 // ---- wavetable oscillator ----
-// 256-sample single-cycle tables, synthesized at startup (not copied from
-// any third-party data). Used by the groovebox's BASS/LEAD "WAVE" programs;
-// the acid voice never enables it (use_wav stays false).
+// 256-sample single-cycle tables. Eight are synthesized at startup so the
+// groovebox always has usable waves; an optional pack (data/wavetables.bin,
+// built by tools/build_wavetables.py) is appended after them. Used by the
+// groovebox's BASS/LEAD "WAVE" programs; the acid voice never enables it
+// (use_wav stays false).
 struct WavTables {
     static constexpr int kLen = 256;
-    static constexpr int kTables = 8;
+    static constexpr int kTables = 8;      // built-in tables
+    static constexpr int kMaxPack = 512;   // cap on an external pack
     std::int16_t data[kTables][kLen];
+    std::vector<std::int16_t> pack;        // kLen samples per table
+    int pack_count_ = 0;
 
     static WavTables& instance() {
         static WavTables t;
@@ -217,10 +226,65 @@ struct WavTables {
         if (!once) { once = true; t.generate(); }
         return t;
     }
+
+    int count() const { return kTables + pack_count_; }
+
+    const std::int16_t* table(int i) const {
+        if (i < kTables) return data[std::clamp(i, 0, kTables - 1)];
+        const int p = std::clamp(i - kTables, 0, pack_count_ - 1);
+        return &pack[static_cast<std::size_t>(p) * kLen];
+    }
+
+    // Load an ATOMWT01 pack. Empty path tries the usual install locations;
+    // ATOM_WAVETABLES overrides them. A missing or bad file leaves the eight
+    // built-in tables active, so the groovebox still boots.
+    bool load(const char* path) {
+        if (path && *path) return try_load(path);
+        static const char* def[4] = {
+            "data/wavetables.bin",
+            "/usr/share/atom-acid/wavetables.bin",
+            "/var/lib/atom-acid/wavetables.bin",
+            "/usr/local/share/atom-acid/wavetables.bin"};
+        for (const char* p : def)
+            if (try_load(p)) return true;
+        const char* home = std::getenv("HOME");
+        if (home && *home) {
+            const std::string p = std::string(home) + "/.atom-acid/wavetables.bin";
+            if (try_load(p.c_str())) return true;
+        }
+        return false;
+    }
     // table index helpers for programs
     static constexpr int kSine = 0, kSaw = 1, kPulse = 2, kFormantA = 3,
                          kFormantE = 4, kHoover = 5, kPluck = 6, kGlass = 7;
 
+private:
+    bool try_load(const char* path) {
+        std::FILE* f = std::fopen(path, "rb");
+        if (!f) return false;
+        char magic[8];
+        std::uint32_t cnt = 0, len = 0, pad = 0;
+        if (std::fread(magic, 1, sizeof(magic), f) != sizeof(magic) ||
+            std::memcmp(magic, "ATOMWT01", 8) != 0 ||
+            std::fread(&cnt, 4, 1, f) != 1 ||
+            std::fread(&len, 4, 1, f) != 1 ||
+            std::fread(&pad, 4, 1, f) != 1 ||
+            len != static_cast<std::uint32_t>(kLen) ||
+            cnt == 0 || cnt > static_cast<std::uint32_t>(kMaxPack)) {
+            std::fclose(f);
+            return false;
+        }
+        std::vector<std::int16_t> tmp(static_cast<std::size_t>(cnt) * kLen);
+        const bool ok =
+            std::fread(tmp.data(), sizeof(std::int16_t), tmp.size(), f) == tmp.size();
+        std::fclose(f);
+        if (!ok) return false;
+        pack.swap(tmp);
+        pack_count_ = static_cast<int>(cnt);
+        return true;
+    }
+
+public:
     void generate() {
         for (int t = 0; t < kTables; ++t) {
             std::vector<float> w(static_cast<std::size_t>(kLen), 0.0f);
@@ -305,15 +369,18 @@ struct WavTables {
 struct WavOsc {
     float next(float phase, int a, int b, float morph) {
         const WavTables& T = WavTables::instance();
-        a = std::clamp(a, 0, WavTables::kTables - 1);
-        b = std::clamp(b, 0, WavTables::kTables - 1);
+        const int n = T.count();
+        a = std::clamp(a, 0, n - 1);
+        b = std::clamp(b, 0, n - 1);
+        const std::int16_t* ta = T.table(a);
+        const std::int16_t* tb = T.table(b);
         const float x = phase * static_cast<float>(WavTables::kLen);
         int i = static_cast<int>(x);
         const float frac = x - static_cast<float>(i);
         i &= (WavTables::kLen - 1);
         const int j = (i + 1) & (WavTables::kLen - 1);
-        const float sa = T.data[a][i] + (T.data[a][j] - T.data[a][i]) * frac;
-        const float sb = T.data[b][i] + (T.data[b][j] - T.data[b][i]) * frac;
+        const float sa = ta[i] + (ta[j] - ta[i]) * frac;
+        const float sb = tb[i] + (tb[j] - tb[i]) * frac;
         const float m = std::clamp(morph, 0.0f, 1.0f);
         return (sa * (1.0f - m) + sb * m) * (1.0f / 32767.0f);
     }

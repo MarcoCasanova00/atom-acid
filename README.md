@@ -162,6 +162,27 @@ Once `patterns.dat` exists, later boots load it **as-is** (keypad edits and
 `*` rolls survive a reboot); use the boot menu's IMPORT MIDI entry to add new
 files, or delete `patterns.dat` to rebuild everything from the folder.
 
+### TD-3 patterns (Behringer .sqs / .seq)
+
+Behringer TD-3 pattern banks import straight into the acid sequencer:
+
+```
+python3 tools/import_td3.py "AZS Behringer TD-3 Patterns Vol.1.sqs" --install
+python3 tools/import_td3.py bank.sqs --list     # preview without writing
+```
+
+- 64 patterns (TD-3 banks A–D) land in the first 64 slots (A01–A16, B01–B16,
+  C01–C16, D01–D16); the rest of the bank is a normal genre fill on first boot
+- Pitch, accent, slide, rest and tie are preserved step for step; the TD-3's
+  step count (and triplet flag, as a shorter length) becomes the pattern `len`
+- The bank is written with `legato 1` (the TD-0/303 singing-lead default) and
+  `octave -1`: TD-3 lines reach down to C1, below the sequencer's C2 root, so
+  the importer stores them one octave up and compensates with the octave shift
+  — playback pitch is exact
+- `--install` replaces the live bank (`ATOM_ACID_BANK`, else
+  `~/.atom-acid/patterns.dat`) and keeps the previous one as `.bak`; the
+  default writes `build/td3-patterns.dat` for inspection first
+
 ---
 
 ## Recorder mode (boot menu)
@@ -230,6 +251,26 @@ BLUE, LILAC, FLAME, BONE, PAPER), picked on the SOUND page's COLORS row.
 | **↑ ↓** | Track cursor (PATTERN/TRACK) / parameter row (SOUND) |
 | **Enter / NumLock** | Start/stop · cycle PATTERN→TRACK→SOUND→MIXER→TOOLS |
 | **Ctrl+C/V/X** | Bank previous/next (the acid box's 1-8/9-16 half flip does not apply here) |
+
+### Wavetable pack (optional)
+
+The eight `W …` bass/lead programs morph between two wavetables. Eight are
+synthesized in code, but an optional pack — 24 curated cycles (Korg MS-2000
+DWGS, Access Virus, Massive, Animoog formants, Spectral Growl) built into
+`data/wavetables.bin` — takes over when present, with the built-ins as
+fallback. Build a pack from your own WAV collection:
+
+```
+python3 tools/build_wavetables.py --src /path/to/wavetable-collection -o data/wavetables.bin
+```
+
+Serum-style tables (2048-sample frames) and single-cycle WAVs are both
+handled; a `wavetables.bin.txt` manifest lists what went in. The pack is
+loaded from `data/wavetables.bin`, an install path, or `$HOME/.atom-acid/`,
+overridable with `ATOM_WAVETABLES`. The pack is ~12 KB and is intentionally
+**not committed** (see `.gitignore`) — copy it to the Atom alongside
+`drumkit.bin` if you want it there. The acid voice is unaffected: it never
+uses wavetables.
 
 ### TOOLS page (ratchet / chance / swing)
 
@@ -320,6 +361,7 @@ is why a keyboard's notes were ignored.)
 | `ATOM_ACID_BANK` | Pattern bank file path |
 | `ATOM_GROOVE_BANK` | Groovebox bank file path (`patterns-gb.dat`) |
 | `ATOM_DRUMKIT` | Override the MC-303 drum kit binary path |
+| `ATOM_WAVETABLES` | Override the groovebox wavetable pack path (`wavetables.bin`) |
 | `ATOM_FM1_PORT` | MIDI clock port name |
 | `ATOM_ACID_IMPORT_BPM=0` | Don't let an imported file's tempo override the app BPM |
 | `ATOM_UPDATE_BRANCH` | Branch the update check compares (default: current local branch) |

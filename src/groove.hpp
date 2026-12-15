@@ -429,9 +429,14 @@ private:
 struct GBProgram {
     const char* name;
     float square, tri, sub, cutoff, res, decay, drive, siren;
-    int waveA = -1;        // >=0: wavetable mode (table indices)
+    int waveA = -1;        // >=0: wavetable mode (built-in table indices)
     int waveB = -1;
     float waveMorph = 0.5f;
+    // Preferred tables from the optional external pack (0-based after the
+    // eight built-ins). When the pack is missing, waveA/waveB are the fallback
+    // so every program keeps working.
+    int packA = -1;
+    int packB = -1;
 };
 
 inline const GBProgram& gb_program(int which, int idx) {
@@ -440,15 +445,16 @@ inline const GBProgram& gb_program(int which, int idx) {
         {"TB ROUND", 0.12f, 0.45f, 0.28f, 1200, 0.60f, 0.35f, 1.4f, 0.0f},
         {"SUBBASS",  0.05f, 0.20f, 0.65f,  700, 0.35f, 0.40f, 1.2f, 0.0f},
         {"HOOVR",    0.30f, 0.40f, 0.20f, 1500, 0.70f, 0.30f, 1.8f, 0.0f},
-        // WAVE programs (wavetable oscillator)
+        // WAVE programs: pack tables when data/wavetables.bin is installed,
+        // otherwise the built-in fallbacks named first.
         {"W SIN BS", 0.0f, 0.0f, 0.30f,  800, 0.45f, 0.30f, 1.2f, 0.0f,
-         WavTables::kSine, WavTables::kSaw, 0.35f},
+         WavTables::kSine, WavTables::kSaw, 0.35f, 8, 0},      // MS BASS1 / VIR SUB
         {"W PLUCK",  0.0f, 0.0f, 0.25f, 1400, 0.60f, 0.35f, 1.5f, 0.0f,
-         WavTables::kPluck, WavTables::kPluck, 0.5f},
+         WavTables::kPluck, WavTables::kPluck, 0.5f, 13, 3},   // MS CLAV / VIR SYNC
         {"W VOWEL",  0.0f, 0.0f, 0.15f, 1000, 0.65f, 0.30f, 1.4f, 0.0f,
-         WavTables::kFormantA, WavTables::kFormantE, 0.6f},
+         WavTables::kFormantA, WavTables::kFormantE, 0.6f, 16, 17}, // ANI AAH/OOH
         {"W GLASS",  0.0f, 0.0f, 0.10f, 1600, 0.70f, 0.40f, 1.6f, 0.0f,
-         WavTables::kGlass, WavTables::kPulse, 0.4f},
+         WavTables::kGlass, WavTables::kPulse, 0.4f, 10, 11},  // MS BELL1/BELL3
     };
     static const GBProgram lead[8] = {
         {"MC LEAD",  0.30f, 0.40f, 0.10f, 2600, 0.65f, 0.50f, 1.6f, 0.0f},
@@ -456,13 +462,13 @@ inline const GBProgram& gb_program(int which, int idx) {
         {"SOFT SAW",0.25f, 0.50f, 0.10f, 3000, 0.50f, 0.60f, 1.3f, 0.0f},
         {"FROG",    0.20f, 0.50f, 0.15f, 1800, 0.70f, 0.45f, 1.5f, 2.0f},
         {"W HOOVER", 0.0f, 0.0f, 0.10f, 2400, 0.70f, 0.40f, 1.7f, 0.0f,
-         WavTables::kHoover, WavTables::kHoover, 0.5f},
+         WavTables::kHoover, WavTables::kHoover, 0.5f, 2, 21}, // VIR HYPER / MASS SCREAM
         {"W PULSE", 0.0f, 0.0f, 0.08f, 2800, 0.60f, 0.45f, 1.5f, 0.0f,
-         WavTables::kPulse, WavTables::kSaw, 0.30f},
+         WavTables::kPulse, WavTables::kSaw, 0.30f, 15, 7},    // MS WAVE5 / VIR BRIGHT
         {"W VOWEL L",0.0f, 0.0f, 0.05f, 3200, 0.55f, 0.55f, 1.4f, 0.0f,
-         WavTables::kFormantE, WavTables::kFormantA, 0.5f},
+         WavTables::kFormantE, WavTables::kFormantA, 0.5f, 18, 19}, // ANI VOWEL/RESO
         {"W GLASS L",0.0f, 0.0f, 0.05f, 2600, 0.65f, 0.50f, 1.5f, 0.0f,
-         WavTables::kGlass, WavTables::kPluck, 0.6f},
+         WavTables::kGlass, WavTables::kPluck, 0.6f, 11, 10},  // MS BELL3/BELL1
     };
     return which == GB_BASS ? bass[std::clamp(idx, 0, 7)]
                             : lead[std::clamp(idx, 0, 7)];

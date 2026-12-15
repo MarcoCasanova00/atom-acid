@@ -128,12 +128,20 @@ long long now_ms() {
 
 // ---- groovebox helpers ----
 
+// Resolve a program's preferred external-pack table, falling back to the
+// built-in index when the pack is not installed.
+inline int gb_wave(int pack, int builtin) {
+    if (pack >= 0 && WavTables::kTables + pack < WavTables::instance().count())
+        return WavTables::kTables + pack;
+    return builtin >= 0 ? builtin : 0;
+}
+
 // Apply a bass/lead preset program to a Voice.
 inline void apply_gb_program(Voice& v, int which, int idx) {
     const GBProgram& pr = gb_program(which, idx);
-    v.use_wav = pr.waveA >= 0;
-    v.wav_a = pr.waveA >= 0 ? pr.waveA : 0;
-    v.wav_b = pr.waveB >= 0 ? pr.waveB : 0;
+    v.use_wav = pr.waveA >= 0 || pr.packA >= 0;
+    v.wav_a = gb_wave(pr.packA, pr.waveA);
+    v.wav_b = gb_wave(pr.packB, pr.waveB);
     v.wav_morph = pr.waveMorph;
     v.square_mix = pr.square;
     v.tri_mix = pr.tri;
@@ -1014,6 +1022,7 @@ inline void enable_denormal_flush() {
 
 [[maybe_unused]] int run_sim(int seconds, const char* wav_path, const char* ppm_path) {
     enable_denormal_flush();
+    WavTables::instance().load(std::getenv("ATOM_WAVETABLES"));
     Runtime rt;
     constexpr int rate = 44100;
     rt.voice.sample_rate = static_cast<float>(rate);
@@ -2053,6 +2062,7 @@ void on_signal(int) {
 
 int main(int argc, char** argv) {
     enable_denormal_flush();  // this thread does float DSP in the sim path
+    WavTables::instance().load(std::getenv("ATOM_WAVETABLES"));
 #ifdef USE_ALSA
     Runtime rt;
     const bool had_bank = load_bank(rt);
