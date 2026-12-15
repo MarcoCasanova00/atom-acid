@@ -103,13 +103,26 @@ Every pattern is a full song or riff. The top bar shows where you are —
 | **CLOCK** | Clock source (AUTO/INT/EXT), PPQN, internal BPM |
 | **SYS** | Read-only info + update status + mod-envelope/analog readout |
 
-**Every acid page, at a glance** (rendered with the app's own drawing code):
+**Every acid page, at a glance** (rendered with the app's own drawing code).
+It's one instrument screen — the page only moves the *focus*: watch the
+amber page chip (top-right), the cream outline, the hub hint and the
+footer line change between shots.
 
-| **PARAM — voice knobs** | **STEP — step editor** |
-|---|---|
-| ![ACID PARAM page](docs/shot-param.png) | ![ACID STEP page](docs/shot-step.png) |
-| **CLOCK — tempo & sync** | **SYS — system & update** |
-| ![ACID CLOCK page](docs/shot-clock.png) | ![ACID SYS page](docs/shot-sys.png) |
+**PARAM — voice knobs** (cream ring on the selected knob, RES here):
+
+![ACID PARAM page](docs/shot-param.png)
+
+**STEP — step editor** (selection arc inside the dial, step 8 here):
+
+![ACID STEP page](docs/shot-step.png)
+
+**CLOCK — tempo & sync** (cream outline around the gauge stack):
+
+![ACID CLOCK page](docs/shot-clock.png)
+
+**SYS — system & update** (mod readout in the footer):
+
+![ACID SYS page](docs/shot-sys.png)
 
 **PARAM knobs**
 
