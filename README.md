@@ -414,6 +414,8 @@ milliseconds even on the Atom — and blitted as chunky 4 px cells behind
 the menu. `ATOM_MENU_ART=0` disables it; `ATOM_MENU_ART_SEED=<n>` pins
 the seed.
 
+![Boot menu with procedural Julia background](docs/shot-boot-menu.png)
+
 The boot menu includes an **UPDATE** entry.
 
 - At startup the app checks once: `ping 8.8.8.8` (1 packet), then compares the
