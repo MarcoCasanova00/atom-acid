@@ -192,6 +192,14 @@ struct DrumKit {
             if (!paths[i]) continue;
             if (try_load(paths[i])) { loaded_ = true; return true; }
         }
+        // HOME fallback, mirroring WavTables::load: with no HOME/.atom-acid
+        // copy the kit was only findable relative to the cwd or in the
+        // install dir (the service runs from /, so only the latter worked).
+        if (const char* home = std::getenv("HOME"); home && *home) {
+            const std::string p =
+                std::string(home) + "/.atom-acid/drumkit.bin";
+            if (try_load(p.c_str())) { loaded_ = true; return true; }
+        }
         return false;
     }
 

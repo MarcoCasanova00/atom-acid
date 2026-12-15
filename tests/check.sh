@@ -553,6 +553,8 @@ rm -f /tmp/atom-acid-groove-pulse
 echo "== recorder take utilities"
 g++ -O2 -std=c++17 -I src -x c++ -o /tmp/atom-acid-rec-test - <<'CPP'
 #include "mode.hpp"
+#include "dsp.hpp"
+#include "groove.hpp"
 #include <cassert>
 #include <cstdio>
 #include <cstdlib>
@@ -809,11 +811,66 @@ int main() {
         assert(menu_art_seed() != 0);
     }
 
+    // Asset lookup from a foreign cwd (the service runs from /, so the
+    // relative data/... paths miss): the $HOME/.atom-acid fallback must
+    // find BOTH the drum kit and the wavetable pack. Regression coverage
+    // for two mishaps: install.sh once omitted wavetables.bin from
+    // /usr/share/atom-acid/, and DrumKit::load had no HOME fallback.
+    {
+        auto copy_file = [](const char* src, const std::string& dst) {
+            std::FILE* in = std::fopen(src, "rb");
+            assert(in != nullptr);
+            std::FILE* out = std::fopen(dst.c_str(), "wb");
+            assert(out != nullptr);
+            char buf[8192];
+            std::size_t n;
+            while ((n = std::fread(buf, 1, sizeof(buf), in)) > 0)
+                assert(std::fwrite(buf, 1, n, out) == n);
+            std::fclose(in);
+            std::fclose(out);
+        };
+        const std::string fakehome = dir + "/fakehome";
+        const std::string fakedir = fakehome + "/.atom-acid";
+        assert(::mkdir(fakehome.c_str(), 0755) == 0);
+        assert(::mkdir(fakedir.c_str(), 0755) == 0);
+        copy_file("data/drumkit.bin", fakedir + "/drumkit.bin");
+        copy_file("data/wavetables.bin", fakedir + "/wavetables.bin");
+        assert(::setenv("HOME", fakehome.c_str(), 1) == 0);
+        assert(::chdir(dir.c_str()) == 0); // no data/ subdir here
+        DrumKit kit;
+        assert(kit.load(nullptr));
+        assert(kit.sound_count() >= 100);
+        assert(WavTables::instance().load(nullptr));
+        assert(WavTables::instance().count() > WavTables::kTables);
+        // ensure_dir is mkdir -p: nested recordings path with missing
+        // parents (HOME-unset service fallback) must still be created.
+        const std::string nested = dir + "/deep/deeper/recordings";
+        assert(ensure_dir(nested));
+        assert(dir_exists(nested));
+    }
+
     std::puts("recorder utils ok");
     return 0;
 }
 CPP
 /tmp/atom-acid-rec-test
 rm -f /tmp/atom-acid-rec-test
+
+echo "== shipped asset wiring (installer <-> code search paths)"
+for f in drumkit.bin wavetables.bin; do
+    test -f "data/$f" || { echo "MISSING shipped file data/$f"; exit 1; }
+    grep -q "data/$f /usr/share/atom-acid/$f" deploy/install.sh || {
+        echo "install.sh does not install $f to /usr/share/atom-acid/"; exit 1; }
+    grep -rq "/usr/share/atom-acid/$f" src/ || {
+        echo "no code searches /usr/share/atom-acid/ for $f"; exit 1; }
+done
+test -f data/td3-patterns.dat || { echo "MISSING shipped file data/td3-patterns.dat"; exit 1; }
+grep -q "td3-patterns.dat" deploy/install.sh || {
+    echo "install.sh does not seed the TD-3 bank"; exit 1; }
+grep -q "build/atom-acid" deploy/install.sh || {
+    echo "install.sh expects the wrong binary name"; exit 1; }
+grep -q "TARGET = atom-acid" Makefile || {
+    echo "Makefile ALSA target renamed; install.sh would break"; exit 1; }
+ls midi/*.mid >/dev/null 2>&1 || { echo "no shipped patterns in midi/"; exit 1; }
 
 echo "ALL CHECKS PASSED"

@@ -356,7 +356,26 @@ inline bool dir_exists(const std::string& p) {
 
 inline bool ensure_dir(const std::string& p) {
     if (dir_exists(p)) return true;
-    return ::mkdir(p.c_str(), 0755) == 0 || errno == EEXIST;
+    // mkdir -p: the recordings base may be $HOME/recordings with $HOME
+    // itself not yet created (e.g. the /home/void-m fallback when HOME is
+    // unset under the service) - a single mkdir would fail on the parent.
+    std::string cur;
+    std::size_t i = 0;
+    if (!p.empty() && p[0] == '/') { cur = "/"; i = 1; }
+    while (i <= p.size()) {
+        const std::size_t slash = p.find('/', i);
+        const std::string part = p.substr(i, slash == std::string::npos
+                                                ? std::string::npos
+                                                : slash - i);
+        if (!part.empty() && part != ".") {
+            if (!cur.empty() && cur.back() != '/') cur += '/';
+            cur += part;
+            ::mkdir(cur.c_str(), 0755); // EEXIST is fine, verified below
+        }
+        if (slash == std::string::npos) break;
+        i = slash + 1;
+    }
+    return dir_exists(p);
 }
 
 // True when `p` is itself a mount point (its st_dev differs from its parent).

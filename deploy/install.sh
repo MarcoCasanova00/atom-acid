@@ -39,6 +39,16 @@ else
     LIVE_MIDI="/var/lib/atom-acid/midi"
 fi
 mkdir -p "$LIVE_MIDI"
+if [ -n "${HOME:-}" ]; then
+    BANK_DIR="$HOME/.atom-acid"
+else
+    BANK_DIR="/var/lib/atom-acid"
+fi
+mkdir -p "$BANK_DIR"
+if [ -f data/td3-patterns.dat ] && [ ! -f "$BANK_DIR/patterns.dat" ]; then
+    cp data/td3-patterns.dat "$BANK_DIR/patterns.dat"
+    echo "   seeded TD-3 pattern bank -> $BANK_DIR/patterns.dat"
+fi
 if ls "$LIVE_MIDI"/*.mid >/dev/null 2>&1; then
     echo "   live folder already has patterns; leaving them untouched"
 else
