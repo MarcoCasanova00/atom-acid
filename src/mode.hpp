@@ -326,6 +326,82 @@ inline int wav_seconds(const std::string& path) {
     return bytes_per_sec ? static_cast<int>(data / bytes_per_sec) : 0;
 }
 
+// Duration of an MP3 take for the library list. Parses the first frame
+// header for bitrate/sample-rate and the Xing/Info header LAME writes for an
+// exact frame count; falls back to size/bitrate (exact for our CBR files).
+// Returns 0 for anything unparseable.
+inline int mp3_seconds(const std::string& path) {
+    std::FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f) return 0;
+    unsigned char buf[65536];
+    const std::size_t n = std::fread(buf, 1, sizeof(buf), f);
+    std::fclose(f);
+    if (n < 4) return 0;
+    struct stat st{};
+    if (::stat(path.c_str(), &st) != 0 || st.st_size <= 0) return 0;
+    const long long fsize = static_cast<long long>(st.st_size);
+
+    std::size_t start = 0;
+    if (n >= 10 && std::memcmp(buf, "ID3", 3) == 0) {
+        const unsigned long long tag =
+            (static_cast<unsigned long long>(buf[6] & 0x7F) << 21) |
+            (static_cast<unsigned long long>(buf[7] & 0x7F) << 14) |
+            (static_cast<unsigned long long>(buf[8] & 0x7F) << 7) |
+            static_cast<unsigned long long>(buf[9] & 0x7F);
+        start = static_cast<std::size_t>(10 + tag + ((buf[5] & 0x10) ? 10 : 0));
+        if (start >= n) return 0;
+    }
+    static const int kBrMpeg1[15] = {0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160,
+                                     192, 224, 256, 320};
+    static const int kBrMpeg2[15] = {0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96,
+                                     112, 128, 144, 160};
+    for (std::size_t i = start; i + 4 <= n; ++i) {
+        if (buf[i] != 0xFF || (buf[i + 1] & 0xE0) != 0xE0) continue;
+        const int version = (buf[i + 1] >> 3) & 3;      // 3=MPEG1, 2=MPEG2, 0=MPEG2.5
+        if (version == 1) continue;                     // reserved
+        if (((buf[i + 1] >> 1) & 3) != 1) continue;     // must be Layer III
+        const int br_idx = (buf[i + 2] >> 4) & 15;
+        const int sr_idx = (buf[i + 2] >> 2) & 3;
+        if (br_idx == 0 || br_idx == 15 || sr_idx == 3) continue;
+        const int kbps = (version == 3) ? kBrMpeg1[br_idx] : kBrMpeg2[br_idx];
+        static const int kSr[3][3] = {{44100, 48000, 32000},
+                                      {22050, 24000, 16000},
+                                      {11025, 12000, 8000}};
+        const int sr_row = (version == 3) ? 0 : (version == 2 ? 1 : 2);
+        const int rate = kSr[sr_row][sr_idx];
+        if (kbps <= 0 || rate <= 0) continue;
+        const long long estimate = fsize * 8 / (1000LL * kbps);
+        // Xing/Info header sits in the first frame, just past its side info.
+        const std::size_t limit = std::min(n, i + 4096);
+        for (std::size_t p = i + 4; p + 12 <= limit; ++p) {
+            if (std::memcmp(buf + p, "Xing", 4) != 0 &&
+                std::memcmp(buf + p, "Info", 4) != 0)
+                continue;
+            const unsigned long long flags =
+                (static_cast<unsigned long long>(buf[p + 4]) << 24) |
+                (static_cast<unsigned long long>(buf[p + 5]) << 16) |
+                (static_cast<unsigned long long>(buf[p + 6]) << 8) |
+                static_cast<unsigned long long>(buf[p + 7]);
+            if ((flags & 1) && p + 12 <= limit) {
+                const unsigned long long frames =
+                    (static_cast<unsigned long long>(buf[p + 8]) << 24) |
+                    (static_cast<unsigned long long>(buf[p + 9]) << 16) |
+                    (static_cast<unsigned long long>(buf[p + 10]) << 8) |
+                    static_cast<unsigned long long>(buf[p + 11]);
+                const long long spf = (version == 3) ? 1152 : 576;
+                const long long dur = static_cast<long long>(frames * spf / rate);
+                // Trust Xing only when it roughly agrees with the file size.
+                if (dur > 0 && (estimate == 0 ||
+                                (dur > estimate / 2 && dur < estimate * 2 + 2)))
+                    return static_cast<int>(dur);
+            }
+            break;
+        }
+        return static_cast<int>(estimate);
+    }
+    return 0;
+}
+
 inline std::vector<Take> list_takes(const std::string& dir) {
     std::vector<Take> out;
     DIR* d = ::opendir(dir.c_str());
@@ -335,7 +411,9 @@ inline std::vector<Take> list_takes(const std::string& dir) {
         if (n.size() < 5) continue;
         std::string low = n;
         for (char& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        if (low.substr(low.size() - 4) != ".wav") continue;
+        const bool is_mp3 = low.size() >= 4 && low.substr(low.size() - 4) == ".mp3";
+        const bool is_wav = low.size() >= 4 && low.substr(low.size() - 4) == ".wav";
+        if (!is_wav && !is_mp3) continue;
         Take t;
         t.name = n;
         t.path = dir + "/" + n;
@@ -344,7 +422,7 @@ inline std::vector<Take> list_takes(const std::string& dir) {
             t.size = static_cast<long long>(st.st_size);
             t.mtime = st.st_mtime;
         }
-        t.seconds = wav_seconds(t.path);
+        t.seconds = is_mp3 ? mp3_seconds(t.path) : wav_seconds(t.path);
         out.push_back(std::move(t));
     }
     ::closedir(d);
@@ -372,6 +450,17 @@ inline bool file_exists(const std::string& path) {
     return ::stat(path.c_str(), &st) == 0;
 }
 
+// Single-quote a path for a child shell pipeline (MP3 playback decode).
+inline std::string shell_quote(const std::string& s) {
+    std::string out = "'";
+    for (char c : s) {
+        if (c == '\'') out += "'\\''";
+        else out += c;
+    }
+    out += "'";
+    return out;
+}
+
 inline bool have_tool(const char* name) {
     const std::string p = std::string("/usr/bin/") + name;
     if (::access(p.c_str(), X_OK) == 0) return true;
@@ -386,14 +475,15 @@ inline void quiet_cmd(const char* cmd) {
     (void)rc;
 }
 
-inline std::string next_take_path(const std::string& dir) {
+inline std::string next_take_path(const std::string& dir,
+                                  const std::string& ext = ".wav") {
     // Never overwrite a take, even if two recordings start in the same second.
     int n = 1;
     for (;;) {
         const std::string base = dir + "/rec-" + timestamp();
-        std::string p = base + ".wav";
+        std::string p = base + ext;
         if (!file_exists(p)) return p;
-        p = base + "-" + std::to_string(n++) + ".wav";
+        p = base + "-" + std::to_string(n++) + ext;
         if (!file_exists(p)) return p;
     }
 }
@@ -434,6 +524,20 @@ inline int rec_rate() {
     return 44100;
 }
 
+// Recording format: lossless WAV (default) or live-encoded MP3 (128 kbps
+// mono / 192 kbps stereo CBR via LAME, ~5.5x smaller). ATOM_REC_FORMAT=mp3
+// boots into MP3; F / KP5 in the recorder toggles between takes. Live LAME
+// encoding costs only a small share of one core (it runs far faster than
+// realtime even on an Atom), and recorder mode runs nothing else.
+inline bool rec_format_mp3_default() {
+    const char* e = std::getenv("ATOM_REC_FORMAT");
+    if (!e) return false;
+    std::string v;
+    for (const char* p = e; *p; ++p)
+        v += static_cast<char>(std::tolower(static_cast<unsigned char>(*p)));
+    return v == "mp3";
+}
+
 inline void draw_save_menu(Canvas& c, int sel, const std::string& sd_info) {
     const int W = c.w, H = c.h;
     c.clear(0);
@@ -455,8 +559,9 @@ inline void draw_save_menu(Canvas& c, int sel, const std::string& sd_info) {
     }
     const std::string info = sd_info.empty() ? "SD: NOT FOUND (WILL FALL BACK TO DISK)" : ("SD: " + sd_info);
     c.text(100, 330, info.c_str(), sd_info.empty() ? 2 : 6, 1);
-    char fmtbuf[64];
-    std::snprintf(fmtbuf, sizeof(fmtbuf), "FILES: WAV %dHZ 16BIT %s",
+    char fmtbuf[80];
+    std::snprintf(fmtbuf, sizeof(fmtbuf), "FILES: %s %dHZ %s",
+                  rec_format_mp3_default() ? "MP3" : "WAV 16BIT",
                   rec_rate(), rec_channels() == 2 ? "STEREO" : "MONO");
     c.text(100, 350, fmtbuf, 2, 1);
 
@@ -467,7 +572,8 @@ inline void draw_save_menu(Canvas& c, int sel, const std::string& sd_info) {
 inline void draw_recorder(Canvas& c, const std::string& path, const std::string& status,
                           int seconds, bool recording, const std::string& msg,
                           int take_count = -1, double free_space_mb = -1.0,
-                          float peak = -1.0f, bool clip = false, int gain = -1) {
+                          float peak = -1.0f, bool clip = false, int gain = -1,
+                          const char* fmt = "WAV") {
     const int W = c.w, H = c.h;
     c.clear(0);
     c.rect(0, 0, W, 30, 1);
@@ -523,18 +629,18 @@ inline void draw_recorder(Canvas& c, const std::string& path, const std::string&
     if (take_count >= 0 || free_space_mb >= 0.0) {
         char info[128];
         if (gain >= 0)
-            std::snprintf(info, sizeof(info), "TAKES: %d   FREE: %.0f MB   GAIN %d%%",
-                          take_count, free_space_mb, gain);
+            std::snprintf(info, sizeof(info), "TAKES: %d   FREE: %.0f MB   GAIN %d%%   %s",
+                          take_count, free_space_mb, gain, fmt);
         else
-            std::snprintf(info, sizeof(info), "TAKES: %d   FREE: %.0f MB",
-                          take_count, free_space_mb);
+            std::snprintf(info, sizeof(info), "TAKES: %d   FREE: %.0f MB   %s",
+                          take_count, free_space_mb, fmt);
         c.text(100, 312, info, 3, 1);
     }
     if (!msg.empty()) c.text(100, 330, msg.c_str(), 6, 1);
 
     c.rect(0, H - 16, W, 2, 5);
     c.text(8, H - 14,
-           "ENTER REC/STOP  R NEW  +/- GAIN  L/7 LIBRARY  ESC/0 BACK", 3, 1);
+           "ENTER REC/STOP  R NEW  F FORMAT  +/- GAIN  L/7 LIBRARY  ESC/0 BACK", 3, 1);
 }
 
 // Take browser: list, audition and delete recordings without leaving the box.
@@ -777,11 +883,9 @@ inline void draw_menu_screen_fb(ModeChoice& out_mode, SaveChoice& out_save,
     }
 }
 
-// Signal a recorder/playback child and reap it within a timeout, escalating
-// SIGTERM -> SIGKILL so a hung arecord/aplay can never freeze the UI forever.
-inline bool reap_child(pid_t pid, int sig, int timeout_ms) {
+// Wait (without signalling) up to timeout_ms for a child to exit on its own.
+inline bool wait_child_timeout(pid_t pid, int timeout_ms) {
     if (pid <= 0) return true;
-    ::kill(pid, sig);
     const auto deadline = std::chrono::steady_clock::now() +
                           std::chrono::milliseconds(timeout_ms);
     while (std::chrono::steady_clock::now() < deadline) {
@@ -794,14 +898,47 @@ inline bool reap_child(pid_t pid, int sig, int timeout_ms) {
     return false;
 }
 
+// Signal a recorder/playback child and reap it within a timeout, escalating
+// SIGTERM -> SIGKILL so a hung arecord/aplay can never freeze the UI forever.
+// Children are session leaders (setsid), so signal the whole process group:
+// a playback shell pipeline (lame | aplay) must die together, not just sh.
+inline bool reap_child(pid_t pid, int sig, int timeout_ms) {
+    if (pid <= 0) return true;
+    if (::getpgid(pid) == pid) {
+        if (::kill(-pid, sig) != 0) ::kill(pid, sig);
+    } else {
+        ::kill(pid, sig);
+    }
+    return wait_child_timeout(pid, timeout_ms);
+}
+
 inline void kill_child(pid_t pid, int sig, int timeout_ms) {
     if (pid <= 0) return;
     if (reap_child(pid, sig, timeout_ms)) return;
     if (reap_child(pid, SIGTERM, 1000)) return;
-    ::kill(pid, SIGKILL);
+    if (::getpgid(pid) == pid) {
+        if (::kill(-pid, SIGKILL) != 0) ::kill(pid, SIGKILL);
+    } else {
+        ::kill(pid, SIGKILL);
+    }
     int status = 0;
     while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {
     }
+}
+
+// Write all bytes to a fd, retrying short writes/EINTR. Used by the MP3
+// recorder's forwarder child (raw audio -> temp file + encoder pipe).
+inline bool write_all_fd(int fd, const char* buf, std::size_t n) {
+    while (n > 0) {
+        const ssize_t w = ::write(fd, buf, n);
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            return false;
+        }
+        buf += static_cast<std::size_t>(w);
+        n -= static_cast<std::size_t>(w);
+    }
+    return true;
 }
 
 // Scan the samples appended to a WAV being written (e.g. by arecord, which
@@ -811,9 +948,10 @@ inline void kill_child(pid_t pid, int sig, int timeout_ms) {
 // place so every sample is seen exactly once. Returns the peak of the newly
 // scanned samples (0..1) and sets `clip` on any full-scale sample.
 inline float wav_scan_peak(const std::string& path, long long& pos, long long& off,
-                           bool& clip) {
+                           bool& clip, bool raw = false) {
     std::FILE* f = std::fopen(path.c_str(), "rb");
     if (!f) return 0.0f;
+    if (raw) off = 0; // headerless S16_LE stream (MP3 recording's meter tap)
     if (off < 0) {
         off = 44;
         unsigned char h[4096];
@@ -877,6 +1015,10 @@ inline int run_recorder(const std::string& base_dir, std::atomic<bool>* quit = n
 
     bool recording = false;
     pid_t rec_pid = -1;
+    pid_t enc_pid = -1;   // lame encoder child (MP3 takes only)
+    pid_t tee_pid = -1;   // meter-tap forwarder child (MP3 takes only)
+    bool rec_lossy = rec_format_mp3_default(); // format for the next take
+    bool take_lossy = false;                   // format of the running take
     std::string current_file;
     std::string msg;
     auto rec_start = std::chrono::steady_clock::now();
@@ -917,8 +1059,11 @@ inline int run_recorder(const std::string& base_dir, std::atomic<bool>* quit = n
     // the take is seen exactly once (see wav_scan_peak).
     auto meter_update = [&]() {
         if (!recording || current_file.empty()) return;
-        const float pk = wav_scan_peak(current_file, meter_pos, meter_off,
-                                       meter_clip);
+        // MP3 takes meter from the raw tap file the forwarder writes;
+        // WAV takes meter from the WAV arecord writes directly.
+        const std::string& src = take_lossy ? current_file + ".raw" : current_file;
+        const float pk = wav_scan_peak(src, meter_pos, meter_off,
+                                       meter_clip, take_lossy);
         meter_peak = std::max(pk, meter_peak * 0.7f);
         meter_peak_all = std::max(meter_peak_all, pk);
     };
@@ -936,12 +1081,27 @@ inline int run_recorder(const std::string& base_dir, std::atomic<bool>* quit = n
             lib_msg = "APLAY NOT FOUND (alsa-utils)";
             return;
         }
+        const bool mp3 = t.name.size() >= 4 &&
+                         t.name.substr(t.name.size() - 4) == ".mp3";
+        if (mp3 && !have_tool("lame")) {
+            lib_msg = "LAME NOT FOUND (PLEASE INSTALL LAME)";
+            return;
+        }
         stop_play();
+        // MP3 takes are decoded on the fly (lame emits a WAV stream on
+        // stdout which aplay plays); WAV takes go straight to aplay.
+        const std::string play_cmd =
+            "lame --decode --quiet " + shell_quote(t.path) +
+            " - 2>/dev/null | aplay -q -D default -";
         play_pid = ::fork();
         if (play_pid == 0) {
             ::setsid();
-            ::execlp("aplay", "aplay", "-q", "-D", "default",
-                     t.path.c_str(), (char*)nullptr);
+            if (mp3) {
+                ::execlp("sh", "sh", "-c", play_cmd.c_str(), (char*)nullptr);
+            } else {
+                ::execlp("aplay", "aplay", "-q", "-D", "default",
+                         t.path.c_str(), (char*)nullptr);
+            }
             _exit(127);
         }
         if (play_pid < 0) {
@@ -973,8 +1133,31 @@ inline int run_recorder(const std::string& base_dir, std::atomic<bool>* quit = n
             msg = "SAVED " + name;
         }
     };
-    auto stop_rec = [&]() {
+    // Gracefully drain an MP3 take's pipeline: SIGINT arecord only, so its
+    // pipe closes, the forwarder flushes the meter tap and closes the
+    // encoder's stdin, and lame finishes the file (Xing tag) on EOF.
+    // Escalates to signals only if a stage is hung.
+    auto finish_lossy = [&]() {
         if (rec_pid > 0) {
+            kill_child(rec_pid, SIGINT, 3000);
+            rec_pid = -1;
+        }
+        if (tee_pid > 0) {
+            if (!wait_child_timeout(tee_pid, 2000))
+                kill_child(tee_pid, SIGTERM, 1000);
+            tee_pid = -1;
+        }
+        if (enc_pid > 0) {
+            if (!wait_child_timeout(enc_pid, 3000))
+                kill_child(enc_pid, SIGTERM, 1000);
+            enc_pid = -1;
+        }
+        ::unlink((current_file + ".raw").c_str());
+    };
+    auto stop_rec = [&]() {
+        if (take_lossy) {
+            finish_lossy();
+        } else if (rec_pid > 0) {
             // SIGINT lets arecord finalize the WAV header; escalate if hung.
             kill_child(rec_pid, SIGINT, 3000);
             rec_pid = -1;
@@ -992,30 +1175,135 @@ inline int run_recorder(const std::string& base_dir, std::atomic<bool>* quit = n
             return;
         }
         stop_play();
-        current_file = next_take_path(dir);
+        // MP3 needs lame; without it, fall back to WAV rather than refuse.
+        bool lossy = rec_lossy;
+        bool fallback_wav = false;
+        if (lossy && !have_tool("lame")) {
+            lossy = false;
+            rec_lossy = false;
+            fallback_wav = true;
+        }
+        take_lossy = lossy;
+        current_file = next_take_path(dir, lossy ? ".mp3" : ".wav");
         meter_reset();
         // record line-in/mic via ALSA default capture
         char ratebuf[16], chanbuf[8];
         std::snprintf(ratebuf, sizeof(ratebuf), "%d", rec_rate());
         std::snprintf(chanbuf, sizeof(chanbuf), "%d", rec_channels());
-        rec_pid = ::fork();
-        if (rec_pid == 0) {
-            // child
-            ::setsid();
-            ::execlp("arecord", "arecord", "-D", "default",
-                     "-f", "S16_LE", "-r", ratebuf, "-c", chanbuf,
-                     "-t", "wav", current_file.c_str(), (char*)nullptr);
-            _exit(127);
-        }
-        if (rec_pid < 0) {
-            msg = "ERROR: COULD NOT START ARECORD";
-            recording = false;
-            rec_pid = -1;
+        if (!lossy) {
+            rec_pid = ::fork();
+            if (rec_pid == 0) {
+                // child
+                ::setsid();
+                ::execlp("arecord", "arecord", "-D", "default",
+                         "-f", "S16_LE", "-r", ratebuf, "-c", chanbuf,
+                         "-t", "wav", current_file.c_str(), (char*)nullptr);
+                _exit(127);
+            }
+            if (rec_pid < 0) {
+                msg = "ERROR: COULD NOT START ARECORD";
+                recording = false;
+                rec_pid = -1;
+                return;
+            }
         } else {
-            recording = true;
-            rec_start = std::chrono::steady_clock::now();
-            msg = "RECORDING TO WAV";
+            // Live MP3 pipeline, all forked here (no shell):
+            //   arecord (raw S16_LE) -> forwarder -> lame -> take.mp3
+            // The forwarder also writes the raw stream to <take>.mp3.raw,
+            // which feeds the level meter exactly like the WAV path feeds
+            // it; the tap file is deleted when the take finishes. On stop,
+            // finish_lossy() SIGINTs arecord only, so lame sees a clean EOF.
+            int pipe_raw[2] = {-1, -1}, pipe_enc[2] = {-1, -1};
+            const int channels = rec_channels();
+            char khzbuf[16], brbuf[8];
+            std::snprintf(khzbuf, sizeof(khzbuf), "%.3f", rec_rate() / 1000.0);
+            std::snprintf(brbuf, sizeof(brbuf), "%d", channels == 2 ? 192 : 128);
+            const char* modebuf = channels == 2 ? "s" : "m";
+            const std::string raw_path = current_file + ".raw";
+            if (::pipe(pipe_raw) != 0 || ::pipe(pipe_enc) != 0) {
+                if (pipe_raw[0] >= 0) { ::close(pipe_raw[0]); ::close(pipe_raw[1]); }
+                if (pipe_enc[0] >= 0) { ::close(pipe_enc[0]); ::close(pipe_enc[1]); }
+                msg = "ERROR: COULD NOT START MP3 PIPELINE";
+                recording = false;
+                return;
+            }
+            enc_pid = ::fork();
+            if (enc_pid == 0) {
+                ::setsid();
+                ::signal(SIGPIPE, SIG_DFL);
+                ::dup2(pipe_enc[0], STDIN_FILENO);
+                const int out = ::open(current_file.c_str(),
+                                       O_WRONLY | O_CREAT | O_TRUNC, 0644);
+                const int nullfd = ::open("/dev/null", O_WRONLY);
+                if (out < 0 || nullfd < 0) _exit(127);
+                ::dup2(out, STDOUT_FILENO);
+                ::dup2(nullfd, STDERR_FILENO);
+                ::close(pipe_raw[0]); ::close(pipe_raw[1]);
+                ::close(pipe_enc[0]); ::close(pipe_enc[1]);
+                ::close(out); ::close(nullfd);
+                ::execlp("lame", "lame", "-r", "-s", khzbuf,
+                         "--bitwidth", "16", "--signed", "--little-endian",
+                         "-b", brbuf, "-m", modebuf, "--noreplaygain",
+                         "-", "-", (char*)nullptr);
+                _exit(127);
+            }
+            tee_pid = ::fork();
+            if (tee_pid == 0) {
+                ::setsid();
+                ::signal(SIGPIPE, SIG_IGN);
+                ::close(pipe_raw[1]);
+                ::close(pipe_enc[0]);
+                const int tap = ::open(raw_path.c_str(),
+                                       O_WRONLY | O_CREAT | O_TRUNC, 0644);
+                char buf[8192];
+                for (;;) {
+                    const ssize_t r = ::read(pipe_raw[0], buf, sizeof(buf));
+                    if (r == 0) break;
+                    if (r < 0) {
+                        if (errno == EINTR) continue;
+                        break;
+                    }
+                    if (tap >= 0 && !write_all_fd(tap, buf, static_cast<size_t>(r)))
+                        break;
+                    if (!write_all_fd(pipe_enc[1], buf, static_cast<size_t>(r)))
+                        break;
+                }
+                if (tap >= 0) ::close(tap);
+                ::close(pipe_raw[0]);
+                ::close(pipe_enc[1]);
+                _exit(0);
+            }
+            rec_pid = (enc_pid > 0 && tee_pid > 0) ? ::fork() : -1;
+            if (rec_pid == 0) {
+                ::setsid();
+                ::signal(SIGPIPE, SIG_DFL);
+                ::dup2(pipe_raw[1], STDOUT_FILENO);
+                ::close(pipe_raw[0]); ::close(pipe_raw[1]);
+                ::close(pipe_enc[0]); ::close(pipe_enc[1]);
+                ::execlp("arecord", "arecord", "-D", "default",
+                         "-f", "S16_LE", "-r", ratebuf, "-c", chanbuf,
+                         "-t", "raw", "-", (char*)nullptr);
+                _exit(127);
+            }
+            ::close(pipe_raw[0]); ::close(pipe_raw[1]);
+            ::close(pipe_enc[0]); ::close(pipe_enc[1]);
+            if (enc_pid < 0 || tee_pid < 0 || rec_pid < 0) {
+                // Roll back whichever stages did start.
+                if (rec_pid > 0) kill_child(rec_pid, SIGINT, 2000);
+                if (tee_pid > 0) kill_child(tee_pid, SIGTERM, 1000);
+                if (enc_pid > 0) kill_child(enc_pid, SIGTERM, 1000);
+                rec_pid = enc_pid = tee_pid = -1;
+                ::unlink(raw_path.c_str());
+                ::unlink(current_file.c_str());
+                msg = "ERROR: COULD NOT START MP3 PIPELINE";
+                recording = false;
+                return;
+            }
         }
+        recording = true;
+        rec_start = std::chrono::steady_clock::now();
+        msg = fallback_wav ? "LAME NOT FOUND - RECORDING WAV"
+                           : (lossy ? "RECORDING TO MP3" : "RECORDING TO WAV");
     };
 
     // prepare capture mixer (best effort)
@@ -1032,9 +1320,10 @@ inline int run_recorder(const std::string& base_dir, std::atomic<bool>* quit = n
 
     refresh_takes();
     lib_dirty = false;
-    current_file = next_take_path(dir);
+    current_file = next_take_path(dir, rec_lossy ? ".mp3" : ".wav");
     draw_recorder(fb, current_file, "READY", 0, false, "PRESS ENTER TO RECORD",
-                  static_cast<int>(takes.size()), free_mb(dir), 0.0f, false, rec_gain);
+                  static_cast<int>(takes.size()), free_mb(dir), 0.0f, false, rec_gain,
+                  rec_lossy ? "MP3" : "WAV");
     fb.flush();
 
     auto last_draw = std::chrono::steady_clock::now();
@@ -1170,6 +1459,18 @@ inline int run_recorder(const std::string& base_dir, std::atomic<bool>* quit = n
                 confirm_del = false;
                 lib_msg.clear();
                 library = true;
+            } else if (ev.code == KEY_F || ev.code == KEY_KP5) {
+                if (recording) {
+                    msg = "STOP RECORDING TO CHANGE FORMAT";
+                } else {
+                    rec_lossy = !rec_lossy;
+                    current_file = next_take_path(dir, rec_lossy ? ".mp3" : ".wav");
+                    if (rec_lossy && !have_tool("lame"))
+                        msg = "MP3 NEEDS LAME (xbps-install lame)";
+                    else
+                        msg = rec_lossy ? "FORMAT: MP3 (LIVE ENCODE)"
+                                        : "FORMAT: WAV (LOSSLESS)";
+                }
             } else if (ev.code == KEY_KPPLUS || ev.code == KEY_KP9 ||
                        ev.code == KEY_EQUAL) {
                 rec_gain = std::min(100, rec_gain + 5);
@@ -1189,7 +1490,8 @@ inline int run_recorder(const std::string& base_dir, std::atomic<bool>* quit = n
             draw_recorder(fb, current_file, recording ? "RECORDING" : "READY", secs,
                           recording, msg, static_cast<int>(takes.size()), free_mb(dir),
                           recording ? meter_peak : 0.0f,
-                          recording && meter_clip, rec_gain);
+                          recording && meter_clip, rec_gain,
+                          (recording ? take_lossy : rec_lossy) ? "MP3" : "WAV");
             fb.flush();
             last_draw = std::chrono::steady_clock::now();
         } else {
@@ -1203,17 +1505,27 @@ inline int run_recorder(const std::string& base_dir, std::atomic<bool>* quit = n
                 draw_recorder(fb, current_file, recording ? "RECORDING" : "READY", secs,
                               recording, msg, static_cast<int>(takes.size()), free_mb(dir),
                               recording ? meter_peak : 0.0f,
-                              recording && meter_clip, rec_gain);
+                              recording && meter_clip, rec_gain,
+                          (recording ? take_lossy : rec_lossy) ? "MP3" : "WAV");
                 fb.flush();
             }
         }
-        // if recorder died unexpectedly: same validation as a normal stop, so
-        // a partial/corrupt take is discarded instead of left in the library.
-        if (recording && rec_pid > 0) {
+        // if any recording stage died unexpectedly: same validation as a
+        // normal stop, so a partial/corrupt take is discarded instead of
+        // left in the library. For MP3, drain the surviving stages first.
+        if (recording && (rec_pid > 0 || enc_pid > 0)) {
             int status = 0;
-            pid_t r = ::waitpid(rec_pid, &status, WNOHANG);
-            if (r == rec_pid) {
+            bool died = false;
+            if (rec_pid > 0 && ::waitpid(rec_pid, &status, WNOHANG) == rec_pid) {
                 rec_pid = -1;
+                died = true;
+            }
+            if (enc_pid > 0 && ::waitpid(enc_pid, &status, WNOHANG) == enc_pid) {
+                enc_pid = -1;
+                died = true;
+            }
+            if (died) {
+                if (take_lossy) finish_lossy();
                 finalize_take(true);
                 refresh_takes();
                 lib_dirty = false;
@@ -1238,7 +1550,7 @@ inline int run_recorder(const std::string& base_dir, std::atomic<bool>* quit = n
             if (secs >= 3 && meter_peak_all < 0.002f) {
                 msg = "WARNING: NO INPUT SIGNAL";
             } else if (msg == "WARNING: NO INPUT SIGNAL") {
-                msg = "RECORDING TO WAV";
+                msg = take_lossy ? "RECORDING TO MP3" : "RECORDING TO WAV";
             }
         }
     }

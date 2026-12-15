@@ -655,6 +655,90 @@ int main() {
     pk = wav_scan_peak(live, mpos, moff, mclip);
     assert(pk >= 0.999f && mclip);
 
+    // Meter on the raw tap used during MP3 recording (headerless S16_LE).
+    const std::string rawp = dir + "/tap.raw";
+    {
+        std::FILE* f = std::fopen(rawp.c_str(), "wb");
+        assert(f);
+        const short vals[3] = {0, 16384, -8192};
+        std::fwrite(vals, 2, 3, f);
+        std::fclose(f);
+    }
+    long long rpos = 0, roff = -1;
+    bool rclip = false;
+    pk = wav_scan_peak(rawp, rpos, roff, rclip, true);
+    assert(pk > 0.49f && pk < 0.51f && !rclip && roff == 0);
+    assert(wav_scan_peak(rawp, rpos, roff, rclip, true) == 0.0f);
+
+    // MP3 durations: Xing frame count wins, CBR size/bitrate is the
+    // fallback. Synthetic files: MPEG-1 128 kbps 44.1 kHz frame header
+    // (FF FB 90 00), Xing at offset 21 (mono side info).
+    auto write_mp3 = [&](const std::string& path, long long total,
+                         bool with_xing, unsigned frames) {
+        std::FILE* f = std::fopen(path.c_str(), "wb");
+        assert(f);
+        const unsigned char hdr[4] = {0xFF, 0xFB, 0x90, 0x00};
+        std::fwrite(hdr, 1, 4, f);
+        long long written = 4;
+        if (with_xing) {
+            const unsigned char pad[17] = {0};
+            std::fwrite(pad, 1, 17, f);
+            written += 17;
+            const unsigned char xh[12] = {'X', 'i', 'n', 'g', 0, 0, 0, 1,
+                static_cast<unsigned char>(frames >> 24),
+                static_cast<unsigned char>(frames >> 16),
+                static_cast<unsigned char>(frames >> 8),
+                static_cast<unsigned char>(frames)};
+            std::fwrite(xh, 1, 12, f);
+            written += 12;
+        }
+        static const unsigned char zeros[4096] = {0};
+        while (written < total) {
+            const long long chunk = std::min<long long>(4096, total - written);
+            std::fwrite(zeros, 1, static_cast<size_t>(chunk), f);
+            written += chunk;
+        }
+        std::fclose(f);
+    };
+    write_mp3(dir + "/c.mp3", 960000, true, 2300);   // ~60 s by Xing frames
+    write_mp3(dir + "/d.mp3", 16000, false, 0);      // 1 s by CBR estimate
+    write_mp3(dir + "/e.mp3", 100, false, 0);        // header only: frames...
+    {   // (zeroed header overwrites sync for e.mp3 -> unparseable)
+        std::FILE* f = std::fopen((dir + "/e.mp3").c_str(), "wb");
+        assert(f);
+        const unsigned char z[100] = {0};
+        std::fwrite(z, 1, 100, f);
+        std::fclose(f);
+    }
+    assert(mp3_seconds(dir + "/c.mp3") == 60);
+    assert(mp3_seconds(dir + "/d.mp3") == 1);
+    assert(mp3_seconds(dir + "/e.mp3") == 0);
+    assert(mp3_seconds(dir + "/missing.mp3") == 0);
+    {
+        const auto takes2 = list_takes(dir);
+        bool seen_c = false, seen_d = false;
+        for (const auto& t : takes2) {
+            if (t.name == "c.mp3") { seen_c = true; assert(t.seconds == 60); }
+            if (t.name == "d.mp3") { seen_d = true; assert(t.seconds == 1); }
+        }
+        assert(seen_c && seen_d);
+    }
+    {
+        const std::string p = next_take_path(dir, ".mp3");
+        assert(!file_exists(p));
+        assert(p.size() >= 4 && p.substr(p.size() - 4) == ".mp3");
+    }
+
+    // Capture format env: unset/junk = WAV, "mp3" (any case) = MP3.
+    assert(!rec_format_mp3_default());
+    ::setenv("ATOM_REC_FORMAT", "mp3", 1);
+    assert(rec_format_mp3_default());
+    ::setenv("ATOM_REC_FORMAT", "MP3", 1);
+    assert(rec_format_mp3_default());
+    ::setenv("ATOM_REC_FORMAT", "flac", 1);
+    assert(!rec_format_mp3_default());
+    ::unsetenv("ATOM_REC_FORMAT");
+
     // Capture format env overrides: sane values pass, junk falls back.
     assert(rec_channels() == 1 && rec_rate() == 44100);
     ::setenv("ATOM_REC_CHANNELS", "2", 1);

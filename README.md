@@ -201,6 +201,16 @@ The boot menu also offers **RECORDER** (own the box as a WAV recorder).
   `~/recordings/` or an SD card if one is mounted. For a USB interface,
   `ATOM_REC_CHANNELS=2` and/or `ATOM_REC_RATE=48000` switch to stereo or
   another sample rate.
+- **Lossy MP3 option** (`F` / keypad `KP5` toggles format between takes, or
+  boot with `ATOM_REC_FORMAT=mp3`): live-encoded with LAME at 128 kbps mono
+  / 192 kbps stereo — ~0.96 MB/min instead of WAV's ~5.3 MB/min. Encoding
+  runs *while* recording (no wait at stop) and costs only a small share of
+  one Atom core — LAME runs dozens of times faster than realtime, and in
+  recorder mode nothing else is running. While an MP3 take records, a
+  temporary raw tap file (WAV-sized) feeds the level meter; it is deleted
+  when the take stops, so only the small `.mp3` remains. WAV stays the
+  default; without `lame` installed the recorder falls back to WAV.
+  MP3 takes play back in the library via a `lame --decode | aplay` pipe.
 - Live **input meter** with a latched **CLIP** indicator, and `+`/`-` keys
   (keypad `KP9`/`KP3`) to trim the capture gain — a hot synth line-out used
   to clip invisibly at the fixed 100 %.
@@ -223,7 +233,9 @@ The boot menu also offers **RECORDER** (own the box as a WAV recorder).
     something changes), so it stays snappy as takes accumulate.
   - Playback of takes uses `aplay`; the library screen lets you listen,
     delete, and return to record.
-- Requires `alsa-utils` (already in the install instructions).
+- Requires `alsa-utils` (already in the install instructions), plus `lame`
+  (`sudo xbps-install -S lame`) for the MP3 format — both are small packages
+  in the Void repositories, including for 32-bit (i686).
 
 ---
 
