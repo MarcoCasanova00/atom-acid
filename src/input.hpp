@@ -182,12 +182,15 @@ inline void keypad_key(KeypadTarget& t, std::uint16_t code, int value) {
     }
     if (value <= 0) return; // ignore other key releases; value 2 = autorepeat
 
-    const int page = t.page ? t.page->load() & 3 : 0;
+    const int page_raw = t.page ? t.page->load() : 0;
 
     if (t.groove && t.groove->load()) {
-        keypad_groove_key(t, ctrl_held, code, page, value);
+        // Groovebox has five pages (PATTERN..TOOLS); do not mask with & 3 here
+        // or TOOLS (4) collapses onto PATTERN (0).
+        keypad_groove_key(t, ctrl_held, code, std::clamp(page_raw, 0, 4), value);
         return;
     }
+    const int page = page_raw & 3;
 
     // The LK22's top-row Copy/Cut/Paste keys emit standard Ctrl+C / Ctrl+X /
     // Ctrl+V combos (not the special COPY/CUT/PASTE scancodes).

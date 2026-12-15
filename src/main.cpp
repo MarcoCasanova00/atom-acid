@@ -1976,10 +1976,14 @@ int run_groove_target(Runtime& rt) {
         if (!external_active(rt)) {
             // First boot: start on the downbeat. cont() produces no tick-0
             // pulse, so it would begin on step 1 and skip the first kick.
-            if (rt.play.load() && !rt.gst.running()) {
+            // Check running() under the same lock the MIDI thread uses; it is
+            // a plain bool inside GrooveState.
+            if (rt.play.load()) {
                 std::lock_guard<std::mutex> lock(rt.mu);
-                rt.gst.start();
-                groove_pulse(rt);
+                if (!rt.gst.running()) {
+                    rt.gst.start();
+                    groove_pulse(rt);
+                }
             }
             const float b = rt.base_bpm.load();
             const float q = static_cast<float>(rt.ppqn.load());
@@ -2018,7 +2022,7 @@ int run_groove_target(Runtime& rt) {
             ui.selCol = (ui.page == 3) ? std::clamp(sel, 0, kGBTracks + 1)
                                        : std::clamp(pad, 0, kGBSteps - 1);
             ui.bpm = static_cast<int>(rt.base_bpm.load());
-            ui.playing = rt.gst.running();
+            ui.playing = snap.running();  // snapshot copy, not the live object
             ui.external = external_active(rt);
             ui.curPat = snap.pattern_of();
             ui.kitLoaded = rt.kit.loaded();

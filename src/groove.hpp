@@ -645,10 +645,14 @@ inline bool save_groove_bank(const GrooveState& gs) {
     const int fd = ::fileno(f);
     if (fd >= 0) ::fsync(fd);
     std::fclose(f);
-    if (!groove_rotate_backup(path)) return false;
+    if (!groove_rotate_backup(path)) {
+        std::remove(tmp.c_str());
+        return false;
+    }
     if (std::rename(tmp.c_str(), path.c_str()) != 0) {
         // Restore the live file from .bak so a failed swap is not fatal.
         std::rename(groove_backup_path(path).c_str(), path.c_str());
+        std::remove(tmp.c_str());
         return false;
     }
     return true;

@@ -458,6 +458,15 @@ int main() {
     keypad_key(t, KEY_KP3, 1); assert(pset.load() == 2);
     keypad_key(t, KEY_KPPLUS, 1); assert(inc.load() == 2);
     keypad_key(t, KEY_KP0, 1); assert(rst.load());
+    // TOOLS page (4) must not collapse onto PATTERN (0) through a &3 mask:
+    // UP/DOWN clamp the tool row, and * (hold) must not roll a pattern here.
+    gro.store(false); gso.store(false);
+    page.store(4);
+    sel.store(0); pad.store(5);
+    keypad_key(t, KEY_UP, 1); assert(sel.load() == 1);
+    keypad_key(t, KEY_DOWN, 1); assert(sel.load() == 0);
+    keypad_key(t, KEY_DOWN, 1); assert(sel.load() == 0);
+    keypad_key(t, KEY_KPASTERISK, 2); assert(!gro.load());
     // UI renders all five pages (incl. TOOLS) without crashing, including a
     // melodic track whose SOUND row cursor differs from the track index
     PpmCanvas cv(800, 480);
