@@ -163,6 +163,21 @@ int main() {
     assert(std::fabs(r2.seq.knobs.cutoff - 4321.0f) < 1.0f);
     assert(r2.seq.transpose_semi == -9);
 
+    // One previous generation is kept. A headerless live file (truncated card,
+    // bad power cut) recovers the backup instead of starting from scratch.
+    s = Step{};
+    s.note = 77;
+    rt.seq.set_bank_step(3, 0, s);
+    assert(save_bank(rt));  // gen2; gen1 (note 42) moves to .bak
+    std::FILE* junk = std::fopen(
+        "/tmp/atom-acid-bank-test/patterns.dat", "w");
+    assert(junk);
+    std::fputs("not a bank\n", junk);
+    std::fclose(junk);
+    Runtime r4;
+    assert(load_bank(r4));
+    assert(r4.seq.bank_step(3, 0).note == 42);
+
     // A damaged bank file must be clamped, not passed to the DSP.
     std::FILE* f = std::fopen("/tmp/atom-acid-bank-test/patterns.dat", "w");
     assert(f);
@@ -261,6 +276,19 @@ int main() {
     assert(gs2.swing == 25);
     assert(gs2.pats[3][GB_KICK][7].chance == 60);
     assert(gs2.pats[3][GB_KICK][7].ratchet == 4);
+    // a headerless live file recovers the previous generation
+    gs.pats[3][GB_KICK][7].vel = 90;
+    assert(save_groove_bank(gs));  // gen2 live, gen1 -> .bak
+    {
+        std::FILE* junk = std::fopen(groove_bank_path().c_str(), "w");
+        assert(junk);
+        std::fputs("garbage\n", junk);
+        std::fclose(junk);
+    }
+    GrooveState gs_bak;
+    assert(load_groove_bank(gs_bak));
+    assert(gs_bak.pats[3][GB_KICK][7].on);
+    assert(gs_bak.pats[3][GB_KICK][7].vel == 127);  // previous generation
     // pattern addressing is 4 banks x 8 and round-trips exactly (a half-flip
     // term used to push this past kGBPatterns and overlap banks)
     GrooveState pt;

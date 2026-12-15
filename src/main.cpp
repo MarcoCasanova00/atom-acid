@@ -802,6 +802,16 @@ std::string bank_path() {
     return "/tmp/atom-acid-patterns.dat";
 }
 
+// One previous generation of the bank lives beside the live file. A card that
+// comes back truncated (or a power cut during the swap on a non-journalled
+// filesystem) then costs the last edit, not the whole live set.
+std::string backup_path(const std::string& path) { return path + ".bak"; }
+
+[[maybe_unused]] bool rotate_backup(const std::string& path) {
+    if (::access(path.c_str(), F_OK) != 0) return true;  // nothing to keep
+    return ::rename(path.c_str(), backup_path(path).c_str()) == 0;
+}
+
 // Honour the imported file's tempo unless ATOM_ACID_IMPORT_BPM=0.
 [[maybe_unused]] bool import_bpm_override() {
     const char* e = std::getenv("ATOM_ACID_IMPORT_BPM");
@@ -858,15 +868,23 @@ std::string bank_path() {
         ::unlink(tmp.c_str());
         return false;
     }
+    if (!rotate_backup(path)) {
+        ::unlink(tmp.c_str());
+        return false;
+    }
     if (::rename(tmp.c_str(), path.c_str()) != 0) {
+        // The live file is now only in .bak; put it back so a failed swap
+        // never leaves the instrument bankless.
+        ::rename(backup_path(path).c_str(), path.c_str());
         ::unlink(tmp.c_str());
         return false;
     }
     return true;
 }
 
-[[maybe_unused]] bool load_bank(Runtime& rt) {
-    const std::string path = bank_path();
+// Returns false if the file is missing or has no ATOMACID header, so the
+// caller can fall back to the previous generation.
+[[maybe_unused]] bool load_bank_file(Runtime& rt, const std::string& path) {
     std::FILE* f = std::fopen(path.c_str(), "r");
     if (!f) return false;
     // Every slot starts empty. A v1 file fills A01..A08; a v2 file fills all.
@@ -874,10 +892,13 @@ std::string bank_path() {
     char line[160];
     int selected_pat = -1;
     int cur_pat = -1;
+    bool saw_header = false;
     while (std::fgets(line, sizeof(line), f)) {
         char key[32];
         if (std::sscanf(line, " %31s", key) != 1) continue;
-        if (!std::strcmp(key, "ppqn")) {
+        if (!std::strcmp(key, "ATOMACID")) {
+            saw_header = true;
+        } else if (!std::strcmp(key, "ppqn")) {
             int q;
             if (std::sscanf(line, "%*s %d", &q) == 1) rt.ppqn.store(std::clamp(q, 1, 960));
         } else if (!std::strcmp(key, "mode")) {
@@ -954,6 +975,7 @@ std::string bank_path() {
         }
     }
     std::fclose(f);
+    if (!saw_header) return false;
     std::lock_guard<std::mutex> lock(rt.mu);
     rt.seq.load_pattern(selected_pat >= 0 ? selected_pat : 0);
     rt.step_count.store(rt.seq.length());
@@ -961,6 +983,13 @@ std::string bank_path() {
     rt.seq.set_clock_mode(static_cast<Sequencer::ClockMode>(rt.clock_mode.load()));
     rt.seq.apply_knobs(rt.voice);
     return true;
+}
+
+[[maybe_unused]] bool load_bank(Runtime& rt) {
+    const std::string path = bank_path();
+    if (load_bank_file(rt, path)) return true;
+    // Missing or headerless live file: recover the last good generation.
+    return load_bank_file(rt, backup_path(path));
 }
 
 // ---- simulated backend: proves the DSP, sequencer and screen without hardware ----

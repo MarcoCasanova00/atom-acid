@@ -586,6 +586,17 @@ inline std::string groove_bank_path() {
     return "/tmp/atom-acid-groove.dat";
 }
 
+// One previous generation beside the live bank: a truncated card or a power
+// cut during the swap costs the last edit, not the whole groovebox set.
+inline std::string groove_backup_path(const std::string& path) {
+    return path + ".bak";
+}
+
+inline bool groove_rotate_backup(const std::string& path) {
+    if (::access(path.c_str(), F_OK) != 0) return true;  // nothing to keep
+    return ::rename(path.c_str(), groove_backup_path(path).c_str()) == 0;
+}
+
 inline bool save_groove_bank(const GrooveState& gs) {
     const std::string path = groove_bank_path();
     const std::string tmp = path + ".tmp";
@@ -622,13 +633,21 @@ inline bool save_groove_bank(const GrooveState& gs) {
     const int fd = ::fileno(f);
     if (fd >= 0) ::fsync(fd);
     std::fclose(f);
-    return std::rename(tmp.c_str(), path.c_str()) == 0;
+    if (!groove_rotate_backup(path)) return false;
+    if (std::rename(tmp.c_str(), path.c_str()) != 0) {
+        // Restore the live file from .bak so a failed swap is not fatal.
+        std::rename(groove_backup_path(path).c_str(), path.c_str());
+        return false;
+    }
+    return true;
 }
 
-inline bool load_groove_bank(GrooveState& gs) {
-    const std::string path = groove_bank_path();
+// Returns false if the file is missing or has no GROOVE header, so the caller
+// can fall back to the previous generation.
+inline bool load_groove_bank_file(GrooveState& gs, const std::string& path) {
     std::FILE* f = std::fopen(path.c_str(), "r");
     if (!f) return false;
+    gs = GrooveState{};  // clean slate, so a failed retry can't mix files
     char line[160];
     bool ok = false;
     while (std::fgets(line, sizeof(line), f)) {
@@ -700,6 +719,13 @@ inline bool load_groove_bank(GrooveState& gs) {
     }
     std::fclose(f);
     return ok;
+}
+
+inline bool load_groove_bank(GrooveState& gs) {
+    const std::string path = groove_bank_path();
+    if (load_groove_bank_file(gs, path)) return true;
+    // Missing or headerless live file: recover the last good generation.
+    return load_groove_bank_file(gs, groove_backup_path(path));
 }
 
 } // namespace acid

@@ -388,7 +388,9 @@ Saved on shutdown to `/var/lib/atom-acid/patterns.dat` (or
 `~/.atom-acid/patterns.dat` with HOME). Override:
 `ATOM_ACID_BANK=path`. It's plain text — every pattern, its length, and all
 per-step data (note/accent/slide/rest/velocity/gate). Editable by hand while
-the instrument is off.
+the instrument is off. The previous save is kept as `<file>.bak`: if the live
+file is missing or unreadable, boot recovers that generation instead of
+starting empty. The groovebox bank (`patterns-gb.dat`) works the same way.
 
 ---
 
