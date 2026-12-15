@@ -5,8 +5,8 @@ Requires: python3 + reportlab + Pillow. The screenshots are rendered by
 tools/render_screens (the app's own drawing code), so they can never drift
 from what the instrument really shows.
 
-  g++ -O2 -std=c++17 -I src tools/render_screens.cpp -o /tmp/render_screens
-  /tmp/render_screens /tmp/guide-param.ppm ...
+  g++ -O2 -std=c++17 -I src tools/render_screens.cpp -o build/render_screens
+  build/render_screens build/guide-param.ppm ...
   python3 tools/make_guide.py
 
 Visual language: high-contrast acid poster. Ink-black pages, lime/amber/cyan
@@ -308,9 +308,9 @@ def spec_strip(items):
 def render_screens(workdir):
     """Render the app's real screens to PNGs in workdir."""
     subprocess.run(["g++", "-O2", "-std=c++17", "-I", "src",
-                    "tools/render_screens.cpp", "-o", "/tmp/render_screens"],
+                    "tools/render_screens.cpp", "-o", "build/render_screens"],
                    check=True)
-    subprocess.run(["/tmp/render_screens",
+    subprocess.run(["build/render_screens",
                     os.path.join(workdir, "param.ppm"),
                     os.path.join(workdir, "step.ppm"),
                     os.path.join(workdir, "clock.ppm"),
@@ -655,7 +655,7 @@ def build(workdir):
 
 
 if __name__ == "__main__":
-    workdir = "/tmp/opencode/guide-render"
-    os.makedirs(workdir, exist_ok=True)
     os.chdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+    workdir = "build/guide-render"
+    os.makedirs(workdir, exist_ok=True)
     build(workdir)

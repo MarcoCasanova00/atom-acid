@@ -2,4 +2,4 @@ build/
 *.o
 *.wav
 *.ppm
-src/x11_canvas.hpp
+__pycache__/

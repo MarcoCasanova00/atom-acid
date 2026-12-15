@@ -2,8 +2,8 @@
 // acid box, plus the four groovebox pages. Used by tools/make_guide.py to
 // keep the PDF guide current. Not part of the target build.
 //
-//   g++ -O2 -std=c++17 -I src tools/render_screens.cpp -o /tmp/render_screens
-//   /tmp/render_screens out-param.ppm out-step.ppm out-clock.ppm \
+//   g++ -O2 -std=c++17 -I src tools/render_screens.cpp -o build/render_screens
+//   build/render_screens out-param.ppm out-step.ppm out-clock.ppm
 //       out-gb-pattern.ppm out-gb-track.ppm out-gb-sound.ppm out-gb-mixer.ppm
 #include <cstdio>
 
@@ -15,13 +15,13 @@
 using namespace acid;
 
 int main(int argc, char** argv) {
-    const char* param = argc > 1 ? argv[1] : "/tmp/opencode/guide-param.ppm";
-    const char* step = argc > 2 ? argv[2] : "/tmp/opencode/guide-step.ppm";
-    const char* clock = argc > 3 ? argv[3] : "/tmp/opencode/guide-clock.ppm";
-    const char* gb0 = argc > 4 ? argv[4] : "/tmp/opencode/guide-gb0.ppm";
-    const char* gb1 = argc > 5 ? argv[5] : "/tmp/opencode/guide-gb1.ppm";
-    const char* gb2 = argc > 6 ? argv[6] : "/tmp/opencode/guide-gb2.ppm";
-    const char* gb3 = argc > 7 ? argv[7] : "/tmp/opencode/guide-gb3.ppm";
+    const char* param = argc > 1 ? argv[1] : "build/guide-param.ppm";
+    const char* step = argc > 2 ? argv[2] : "build/guide-step.ppm";
+    const char* clock = argc > 3 ? argv[3] : "build/guide-clock.ppm";
+    const char* gb0 = argc > 4 ? argv[4] : "build/guide-gb0.ppm";
+    const char* gb1 = argc > 5 ? argv[5] : "build/guide-gb1.ppm";
+    const char* gb2 = argc > 6 ? argv[6] : "build/guide-gb2.ppm";
+    const char* gb3 = argc > 7 ? argv[7] : "build/guide-gb3.ppm";
 
     Sequencer seq;
     ViewState vs;

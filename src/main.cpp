@@ -2107,8 +2107,8 @@ int main(int argc, char** argv) {
     return rc;
 #else
     const int seconds = argc > 1 ? std::atoi(argv[1]) : 4;
-    const char* wav = argc > 2 ? argv[2] : "/tmp/opencode/atom-acid-test.wav";
-    const char* ppm = argc > 3 ? argv[3] : "/tmp/opencode/atom-acid-screen.ppm";
+    const char* wav = argc > 2 ? argv[2] : "build/test.wav";
+    const char* ppm = argc > 3 ? argv[3] : "build/screen.ppm";
     return run_sim(seconds, wav, ppm);
 #endif
 }

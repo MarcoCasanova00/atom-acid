@@ -372,14 +372,6 @@ make
 ./build/atom-acid-sim 4 build/test.wav build/screen.ppm
 ```
 
-Dev preview on a desktop / VNC X display (real UI + keypad mapping, no audio,
-no `/dev/fb0`; window scale via `ATOM_X11_SCALE=1..4`):
-
-```sh
-make preview
-./build/atom-acid-preview
-```
-
 ---
 
 ## Bank file
