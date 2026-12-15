@@ -198,14 +198,29 @@ python3 tools/import_td3.py bank.sqs --list     # preview without writing
 The boot menu also offers **RECORDER** (own the box as a WAV recorder).
 
 - Records from the ALSA default capture device (`arecord`, 44.1 kHz mono) to
-  `~/recordings/` or an SD card if one is mounted.
+  `~/recordings/` or an SD card if one is mounted. For a USB interface,
+  `ATOM_REC_CHANNELS=2` and/or `ATOM_REC_RATE=48000` switch to stereo or
+  another sample rate.
+- Live **input meter** with a latched **CLIP** indicator, and `+`/`-` keys
+  (keypad `KP9`/`KP3`) to trim the capture gain — a hot synth line-out used
+  to clip invisibly at the fixed 100 %.
 - Reliability hardening:
   - `arecord`/`aplay` are checked before use (clear message if missing).
   - Takes get **unique names** — a second take in the same second is
     `rec-…-1.wav`, never overwritten.
   - Recording stops automatically if the disk drops below ~20 MB free.
-  - After 3 s with no input signal, a warning appears on screen.
-  - Empty/broken takes (e.g. arecord failed) are discarded on stop.
+  - After 3 s with no audible input (true silence check on the samples,
+    not just file growth, so digital silence is caught too), a warning
+    appears on screen and clears itself once signal arrives.
+  - Empty/broken takes are discarded on stop — including when `arecord`
+    dies on its own (device gone, disk error), not just on a normal stop.
+  - A hung `arecord`/`aplay` is signalled with timeout escalation
+    (`SIGINT`/`SIGTERM` → `SIGKILL`) instead of freezing the UI forever.
+  - Corrupt WAV headers cannot hang the take browser (64-bit chunk
+    advance — a `0xFFFFFFF8` length used to wrap to a zero step on
+    32-bit).
+  - The take library re-reads headers at most every 2 s (immediately when
+    something changes), so it stays snappy as takes accumulate.
   - Playback of takes uses `aplay`; the library screen lets you listen,
     delete, and return to record.
 - Requires `alsa-utils` (already in the install instructions).

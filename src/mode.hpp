@@ -313,10 +313,12 @@ inline int wav_seconds(const std::string& path) {
         }
         // Advance to the next chunk without overflowing size_t on a 32-bit
         // box: a corrupt length (0xFFFFFFFx) used to wrap `i` and hang the
-        // browser in an endless loop. The chunk must fit in the header we read.
-        const std::size_t adv = 8 + static_cast<std::size_t>(chunk) + (chunk & 1);
-        if (adv > n - i) break;
-        i += adv;
+        // browser in an endless loop. Compare in 64-bit (chunk=0xFFFFFFF8
+        // would wrap a 32-bit advance to exactly 0). The chunk must fit in
+        // the header we read.
+        const unsigned long long adv = 8ull + chunk + (chunk & 1ull);
+        if (adv > static_cast<unsigned long long>(n - i)) break;
+        i += static_cast<std::size_t>(adv);
     }
     if (channels <= 0 || rate <= 0 || bits <= 0 || data == 0) return 0;
     const unsigned long long bytes_per_sec =
@@ -411,6 +413,27 @@ inline std::string take_time(int seconds) {
     return buf;
 }
 
+// Recorder capture format. Mono 44.1 kHz is the default (the built-in line
+// jack, ~5 MB/min); ATOM_REC_CHANNELS=2 / ATOM_REC_RATE=48000 record stereo
+// or at another rate from e.g. a USB audio interface.
+inline int rec_channels() {
+    const char* e = std::getenv("ATOM_REC_CHANNELS");
+    if (e && *e) {
+        const int v = std::atoi(e);
+        if (v == 1 || v == 2) return v;
+    }
+    return 1;
+}
+
+inline int rec_rate() {
+    const char* e = std::getenv("ATOM_REC_RATE");
+    if (e && *e) {
+        const int v = std::atoi(e);
+        if (v >= 8000 && v <= 192000) return v;
+    }
+    return 44100;
+}
+
 inline void draw_save_menu(Canvas& c, int sel, const std::string& sd_info) {
     const int W = c.w, H = c.h;
     c.clear(0);
@@ -432,7 +455,10 @@ inline void draw_save_menu(Canvas& c, int sel, const std::string& sd_info) {
     }
     const std::string info = sd_info.empty() ? "SD: NOT FOUND (WILL FALL BACK TO DISK)" : ("SD: " + sd_info);
     c.text(100, 330, info.c_str(), sd_info.empty() ? 2 : 6, 1);
-    c.text(100, 350, "FILES: WAV 44.1KHZ 16BIT MONO", 2, 1);
+    char fmtbuf[64];
+    std::snprintf(fmtbuf, sizeof(fmtbuf), "FILES: WAV %dHZ 16BIT %s",
+                  rec_rate(), rec_channels() == 2 ? "STEREO" : "MONO");
+    c.text(100, 350, fmtbuf, 2, 1);
 
     c.rect(0, H - 16, W, 2, 5);
     c.text(8, H - 14, "UP/DOWN SELECT   ENTER CONFIRM   ESC BACK", 3, 1);
@@ -440,7 +466,8 @@ inline void draw_save_menu(Canvas& c, int sel, const std::string& sd_info) {
 
 inline void draw_recorder(Canvas& c, const std::string& path, const std::string& status,
                           int seconds, bool recording, const std::string& msg,
-                          int take_count = -1, double free_space_mb = -1.0) {
+                          int take_count = -1, double free_space_mb = -1.0,
+                          float peak = -1.0f, bool clip = false, int gain = -1) {
     const int W = c.w, H = c.h;
     c.clear(0);
     c.rect(0, 0, W, 30, 1);
@@ -466,6 +493,17 @@ inline void draw_recorder(Canvas& c, const std::string& path, const std::string&
     c.text(100, 200, "TIME:", 2, 2);
     c.text(260, 200, tbuf, recording ? 4 : 3, 3);
 
+    // input level meter: peak of the samples arecord has written so far.
+    // Full-width bar = full scale; CLIP latches until the next take.
+    c.text(100, 232, "INPUT:", 2, 2);
+    c.rect(210, 232, 302, 14, 5);
+    c.rect(212, 234, 298, 10, 1);
+    if (peak > 0.0f) {
+        const int w = static_cast<int>(std::clamp(peak, 0.0f, 1.0f) * 298.0f);
+        if (w > 0) c.rect(212, 234, w, 10, clip ? 4 : 3);
+    }
+    if (clip) c.text(520, 234, "CLIP!", 4, 1);
+
     // recording indicator
     if (recording) {
         draw_disc(c, 560, 210, 18, 3);
@@ -483,16 +521,20 @@ inline void draw_recorder(Canvas& c, const std::string& path, const std::string&
     c.text(150, 255, show.c_str(), 6, 1);
 
     if (take_count >= 0 || free_space_mb >= 0.0) {
-        char info[96];
-        std::snprintf(info, sizeof(info), "TAKES: %d   FREE: %.0f MB",
-                      take_count, free_space_mb);
+        char info[128];
+        if (gain >= 0)
+            std::snprintf(info, sizeof(info), "TAKES: %d   FREE: %.0f MB   GAIN %d%%",
+                          take_count, free_space_mb, gain);
+        else
+            std::snprintf(info, sizeof(info), "TAKES: %d   FREE: %.0f MB",
+                          take_count, free_space_mb);
         c.text(100, 312, info, 3, 1);
     }
     if (!msg.empty()) c.text(100, 330, msg.c_str(), 6, 1);
 
     c.rect(0, H - 16, W, 2, 5);
     c.text(8, H - 14,
-           "ENTER REC/STOP   R NEW   L/7 LIBRARY   ESC/0 BACK", 3, 1);
+           "ENTER REC/STOP  R NEW  +/- GAIN  L/7 LIBRARY  ESC/0 BACK", 3, 1);
 }
 
 // Take browser: list, audition and delete recordings without leaving the box.
@@ -735,6 +777,92 @@ inline void draw_menu_screen_fb(ModeChoice& out_mode, SaveChoice& out_save,
     }
 }
 
+// Signal a recorder/playback child and reap it within a timeout, escalating
+// SIGTERM -> SIGKILL so a hung arecord/aplay can never freeze the UI forever.
+inline bool reap_child(pid_t pid, int sig, int timeout_ms) {
+    if (pid <= 0) return true;
+    ::kill(pid, sig);
+    const auto deadline = std::chrono::steady_clock::now() +
+                          std::chrono::milliseconds(timeout_ms);
+    while (std::chrono::steady_clock::now() < deadline) {
+        int status = 0;
+        const pid_t r = ::waitpid(pid, &status, WNOHANG);
+        if (r == pid) return true;
+        if (r < 0 && errno == ECHILD) return true;
+        ::usleep(25000);
+    }
+    return false;
+}
+
+inline void kill_child(pid_t pid, int sig, int timeout_ms) {
+    if (pid <= 0) return;
+    if (reap_child(pid, sig, timeout_ms)) return;
+    if (reap_child(pid, SIGTERM, 1000)) return;
+    ::kill(pid, SIGKILL);
+    int status = 0;
+    while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+    }
+}
+
+// Scan the samples appended to a WAV being written (e.g. by arecord, which
+// streams data behind a placeholder header) since the previous call. `pos`
+// is the byte offset (within the data chunk) already scanned and `off` the
+// data-chunk offset in the file (-1 = not found yet); both are updated in
+// place so every sample is seen exactly once. Returns the peak of the newly
+// scanned samples (0..1) and sets `clip` on any full-scale sample.
+inline float wav_scan_peak(const std::string& path, long long& pos, long long& off,
+                           bool& clip) {
+    std::FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f) return 0.0f;
+    if (off < 0) {
+        off = 44;
+        unsigned char h[4096];
+        const std::size_t n = std::fread(h, 1, sizeof(h), f);
+        if (n >= 44 && std::memcmp(h, "RIFF", 4) == 0 &&
+            std::memcmp(h + 8, "WAVE", 4) == 0) {
+            for (std::size_t i = 12; i + 8 <= n;) {
+                if (std::memcmp(h + i, "data", 4) == 0) {
+                    off = static_cast<long long>(i + 8);
+                    break;
+                }
+                const unsigned long long chunk =
+                    static_cast<unsigned long long>(h[i + 4]) |
+                    (static_cast<unsigned long long>(h[i + 5]) << 8) |
+                    (static_cast<unsigned long long>(h[i + 6]) << 16) |
+                    (static_cast<unsigned long long>(h[i + 7]) << 24);
+                const unsigned long long adv = 8ull + chunk + (chunk & 1ull);
+                if (adv > static_cast<unsigned long long>(n - i)) break;
+                i += static_cast<std::size_t>(adv);
+            }
+        }
+    }
+    const long long sz = file_size_bytes(path);
+    long long avail = sz - (off + pos);
+    if (avail < 0) { pos = 0; avail = sz - off; }
+    if (avail <= 0) { std::fclose(f); return 0.0f; }
+    if (avail > 262144) avail = 262144;
+    std::vector<char> buf(static_cast<std::size_t>(avail));
+    if (std::fseek(f, static_cast<long>(off + pos), SEEK_SET) != 0) {
+        std::fclose(f);
+        return 0.0f;
+    }
+    std::size_t got = std::fread(buf.data(), 1, buf.size(), f);
+    std::fclose(f);
+    got &= ~static_cast<std::size_t>(1); // whole int16 samples only
+    float pk = 0.0f;
+    for (std::size_t i = 0; i + 1 < got; i += 2) {
+        int v = static_cast<int>(static_cast<unsigned char>(buf[i])) |
+                (static_cast<int>(static_cast<unsigned char>(buf[i + 1])) << 8);
+        if (v >= 32768) v -= 65536;
+        const int a = v < 0 ? std::min(-v, 32767) : v;
+        const float s = static_cast<float>(a) / 32768.0f;
+        if (s > pk) pk = s;
+    }
+    pos += static_cast<long long>(got);
+    if (pk >= 0.999f) clip = true;
+    return pk;
+}
+
 inline int run_recorder(const std::string& base_dir, std::atomic<bool>* quit = nullptr) {
     FbCanvas fb;
     if (!fb.open()) {
@@ -762,12 +890,43 @@ inline int run_recorder(const std::string& base_dir, std::atomic<bool>* quit = n
     pid_t play_pid = -1;
     std::string play_path;
 
+    // ---- input meter state (samples arecord has written to the take) ----
+    int rec_gain = 100;              // ALSA Capture volume, % (+/- keys)
+    long long meter_pos = 0;         // bytes of WAV data already scanned
+    long long meter_off = -1;        // offset of the data chunk (-1 = unknown)
+    float meter_peak = 0.0f;         // recent peak, 0..1 (decays between reads)
+    float meter_peak_all = 0.0f;     // highest peak this take (silence check)
+    bool meter_clip = false;         // any full-scale sample this take
+    bool lib_dirty = true;           // take list needs a re-read
+
+    auto apply_gain = [&]() {
+        char cmd[128];
+        std::snprintf(cmd, sizeof(cmd),
+                      "amixer -D default sset 'Capture' %d%% cap >/dev/null 2>&1",
+                      rec_gain);
+        quiet_cmd(cmd);
+    };
+    auto meter_reset = [&]() {
+        meter_pos = 0;
+        meter_off = -1;
+        meter_peak = 0.0f;
+        meter_peak_all = 0.0f;
+        meter_clip = false;
+    };
+    // Scan only the samples appended since the last call, so every sample of
+    // the take is seen exactly once (see wav_scan_peak).
+    auto meter_update = [&]() {
+        if (!recording || current_file.empty()) return;
+        const float pk = wav_scan_peak(current_file, meter_pos, meter_off,
+                                       meter_clip);
+        meter_peak = std::max(pk, meter_peak * 0.7f);
+        meter_peak_all = std::max(meter_peak_all, pk);
+    };
+
     auto refresh_takes = [&]() { takes = list_takes(dir); };
     auto stop_play = [&]() {
         if (play_pid > 0) {
-            ::kill(play_pid, SIGTERM);
-            int status = 0;
-            ::waitpid(play_pid, &status, 0);
+            kill_child(play_pid, SIGTERM, 2000);
             play_pid = -1;
         }
         play_path.clear();
@@ -794,27 +953,33 @@ inline int run_recorder(const std::string& base_dir, std::atomic<bool>* quit = n
         }
     };
 
+    // Validate a finished take. A missing/empty take means the capture device
+    // failed, so remove it instead of leaving a broken file. Used both for a
+    // normal stop and when arecord exits on its own (device gone, disk error).
+    auto finalize_take = [&](bool unexpected) {
+        recording = false;
+        if (current_file.empty()) return;
+        const long long sz = file_size_bytes(current_file);
+        const std::string name =
+            current_file.substr(current_file.find_last_of('/') + 1);
+        if (sz >= 0 && sz < 1024) {
+            ::unlink(current_file.c_str());
+            msg = "EMPTY TAKE DISCARDED (NO INPUT?)";
+        } else if (sz < 0) {
+            msg = "RECORDING FAILED (NO FILE)";
+        } else if (unexpected) {
+            msg = "ARECORD EXITED - SAVED " + name;
+        } else {
+            msg = "SAVED " + name;
+        }
+    };
     auto stop_rec = [&]() {
         if (rec_pid > 0) {
-            ::kill(rec_pid, SIGINT);
-            int status = 0;
-            ::waitpid(rec_pid, &status, 0);
+            // SIGINT lets arecord finalize the WAV header; escalate if hung.
+            kill_child(rec_pid, SIGINT, 3000);
             rec_pid = -1;
         }
-        recording = false;
-        // Validate the finalized WAV. A missing/empty take means the capture
-        // device failed, so remove it instead of leaving a broken file.
-        if (!current_file.empty()) {
-            const long long sz = file_size_bytes(current_file);
-            if (sz >= 0 && sz < 1024) {
-                ::unlink(current_file.c_str());
-                msg = "EMPTY TAKE DISCARDED (NO INPUT?)";
-            } else if (sz < 0) {
-                msg = "RECORDING FAILED (NO FILE)";
-            } else {
-                msg = "SAVED " + current_file.substr(current_file.find_last_of('/') + 1);
-            }
-        }
+        finalize_take(false);
     };
     auto start_rec = [&]() {
         ensure_dir(dir);
@@ -828,13 +993,17 @@ inline int run_recorder(const std::string& base_dir, std::atomic<bool>* quit = n
         }
         stop_play();
         current_file = next_take_path(dir);
+        meter_reset();
         // record line-in/mic via ALSA default capture
+        char ratebuf[16], chanbuf[8];
+        std::snprintf(ratebuf, sizeof(ratebuf), "%d", rec_rate());
+        std::snprintf(chanbuf, sizeof(chanbuf), "%d", rec_channels());
         rec_pid = ::fork();
         if (rec_pid == 0) {
             // child
             ::setsid();
             ::execlp("arecord", "arecord", "-D", "default",
-                     "-f", "S16_LE", "-r", "44100", "-c", "1",
+                     "-f", "S16_LE", "-r", ratebuf, "-c", chanbuf,
                      "-t", "wav", current_file.c_str(), (char*)nullptr);
             _exit(127);
         }
@@ -862,9 +1031,10 @@ inline int run_recorder(const std::string& base_dir, std::atomic<bool>* quit = n
     quiet_cmd("amixer -D default sset 'Speaker' 100% unmute >/dev/null 2>&1");
 
     refresh_takes();
+    lib_dirty = false;
     current_file = next_take_path(dir);
     draw_recorder(fb, current_file, "READY", 0, false, "PRESS ENTER TO RECORD",
-                  static_cast<int>(takes.size()), free_mb(dir));
+                  static_cast<int>(takes.size()), free_mb(dir), 0.0f, false, rec_gain);
     fb.flush();
 
     auto last_draw = std::chrono::steady_clock::now();
@@ -885,6 +1055,7 @@ inline int run_recorder(const std::string& base_dir, std::atomic<bool>* quit = n
                 if (::waitpid(play_pid, &status, WNOHANG) == play_pid) {
                     play_pid = -1;
                     play_path.clear();
+                    lib_dirty = true;
                     if (WIFEXITED(status) && WEXITSTATUS(status) != 0)
                         lib_msg = "PLAYBACK FAILED (APLAY)";
                 }
@@ -918,6 +1089,7 @@ inline int run_recorder(const std::string& base_dir, std::atomic<bool>* quit = n
                             lib_msg = "DELETE FAILED (PERMISSION?)";
                         confirm_del = false;
                         refresh_takes();
+                        lib_dirty = false;
                         if (lib_sel >= static_cast<int>(takes.size()))
                             lib_sel = std::max(0, static_cast<int>(takes.size()) - 1);
                     } else {
@@ -950,6 +1122,7 @@ inline int run_recorder(const std::string& base_dir, std::atomic<bool>* quit = n
                 } else if (new_take) {
                     stop_play();
                     library = false;
+                    lib_dirty = true;
                     msg = "PRESS ENTER TO RECORD";
                 } else if (back) {
                     stop_play();
@@ -959,12 +1132,20 @@ inline int run_recorder(const std::string& base_dir, std::atomic<bool>* quit = n
             }
 
             const auto now2 = std::chrono::steady_clock::now();
-            if (redraw ||
-                std::chrono::duration_cast<std::chrono::milliseconds>(now2 - last_draw).count() >= 500) {
+            const long long since_draw =
+                std::chrono::duration_cast<std::chrono::milliseconds>(now2 - last_draw).count();
+            if (redraw || lib_dirty || since_draw >= 500) {
                 last_draw = now2;
-                refresh_takes();
-                if (lib_sel >= static_cast<int>(takes.size()))
-                    lib_sel = std::max(0, static_cast<int>(takes.size()) - 1);
+                // Re-reading every take's WAV header on each redraw is wasteful
+                // on the Atom once there are many takes: refresh at most every
+                // 2 s, or immediately when something changed (take finished,
+                // deleted, playback ended).
+                if (lib_dirty || since_draw >= 2000) {
+                    refresh_takes();
+                    lib_dirty = false;
+                    if (lib_sel >= static_cast<int>(takes.size()))
+                        lib_sel = std::max(0, static_cast<int>(takes.size()) - 1);
+                }
                 draw_library(fb, dir, takes, lib_sel, play_pid > 0, play_path,
                              confirm_del, lib_msg);
                 fb.flush();
@@ -984,10 +1165,19 @@ inline int run_recorder(const std::string& base_dir, std::atomic<bool>* quit = n
             } else if (ev.code == KEY_L || ev.code == KEY_KP7) {
                 if (recording) { stop_rec(); }
                 refresh_takes();
+                lib_dirty = false;
                 lib_sel = 0;
                 confirm_del = false;
                 lib_msg.clear();
                 library = true;
+            } else if (ev.code == KEY_KPPLUS || ev.code == KEY_KP9 ||
+                       ev.code == KEY_EQUAL) {
+                rec_gain = std::min(100, rec_gain + 5);
+                apply_gain();
+            } else if (ev.code == KEY_KPMINUS || ev.code == KEY_KP3 ||
+                       ev.code == KEY_MINUS) {
+                rec_gain = std::max(0, rec_gain - 5);
+                apply_gain();
             } else if (ev.code == KEY_ESC || ev.code == KEY_Q || ev.code == KEY_BACKSPACE ||
                        ev.code == KEY_KP0 || ev.code == KEY_KPDOT) {
                 if (recording) stop_rec();
@@ -997,7 +1187,9 @@ inline int run_recorder(const std::string& base_dir, std::atomic<bool>* quit = n
             if (recording) secs = static_cast<int>(std::chrono::duration_cast<std::chrono::seconds>(
                 std::chrono::steady_clock::now() - rec_start).count());
             draw_recorder(fb, current_file, recording ? "RECORDING" : "READY", secs,
-                          recording, msg, static_cast<int>(takes.size()), free_mb(dir));
+                          recording, msg, static_cast<int>(takes.size()), free_mb(dir),
+                          recording ? meter_peak : 0.0f,
+                          recording && meter_clip, rec_gain);
             fb.flush();
             last_draw = std::chrono::steady_clock::now();
         } else {
@@ -1009,34 +1201,45 @@ inline int run_recorder(const std::string& base_dir, std::atomic<bool>* quit = n
                 if (recording) secs = static_cast<int>(std::chrono::duration_cast<std::chrono::seconds>(
                     std::chrono::steady_clock::now() - rec_start).count());
                 draw_recorder(fb, current_file, recording ? "RECORDING" : "READY", secs,
-                              recording, msg, static_cast<int>(takes.size()), free_mb(dir));
+                              recording, msg, static_cast<int>(takes.size()), free_mb(dir),
+                              recording ? meter_peak : 0.0f,
+                              recording && meter_clip, rec_gain);
                 fb.flush();
             }
         }
-        // if recorder died unexpectedly
+        // if recorder died unexpectedly: same validation as a normal stop, so
+        // a partial/corrupt take is discarded instead of left in the library.
         if (recording && rec_pid > 0) {
             int status = 0;
             pid_t r = ::waitpid(rec_pid, &status, WNOHANG);
             if (r == rec_pid) {
                 rec_pid = -1;
-                recording = false;
-                msg = "RECORDING STOPPED (ARECORD EXITED)";
+                finalize_take(true);
                 refresh_takes();
+                lib_dirty = false;
             }
         }
         if (recording && rec_pid > 0) {
             // Health checks: disk and input. A runaway take should never fill
             // the disk or silently record nothing.
+            meter_update();
             const double free = free_mb(dir);
             if (free >= 0.0 && free < 20.0) {
                 stop_rec();
                 msg = "STOPPED: DISK ALMOST FULL";
                 refresh_takes();
+                lib_dirty = false;
             }
             const auto secs = std::chrono::duration_cast<std::chrono::seconds>(
                 std::chrono::steady_clock::now() - rec_start).count();
-            if (secs >= 3 && file_size_bytes(current_file) < 4096)
+            // True silence check on the samples (not just file growth, which
+            // also happens for digital silence): warn after 3 s of nothing
+            // audible, and clear the warning as soon as signal arrives.
+            if (secs >= 3 && meter_peak_all < 0.002f) {
                 msg = "WARNING: NO INPUT SIGNAL";
+            } else if (msg == "WARNING: NO INPUT SIGNAL") {
+                msg = "RECORDING TO WAV";
+            }
         }
     }
     stop_play();

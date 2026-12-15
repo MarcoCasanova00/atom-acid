@@ -526,4 +526,148 @@ CPP
 /tmp/atom-acid-groove-pulse
 rm -f /tmp/atom-acid-groove-pulse
 
+echo "== recorder take utilities"
+g++ -O2 -std=c++17 -I src -x c++ -o /tmp/atom-acid-rec-test - <<'CPP'
+#include "mode.hpp"
+#include <cassert>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <vector>
+#include <utime.h>
+using namespace acid;
+
+static void w32(std::FILE* f, unsigned v) {
+    const unsigned char b[4] = {static_cast<unsigned char>(v),
+                                static_cast<unsigned char>(v >> 8),
+                                static_cast<unsigned char>(v >> 16),
+                                static_cast<unsigned char>(v >> 24)};
+    std::fwrite(b, 1, 4, f);
+}
+static void w16(std::FILE* f, unsigned v) {
+    const unsigned char b[2] = {static_cast<unsigned char>(v),
+                                static_cast<unsigned char>(v >> 8)};
+    std::fwrite(b, 1, 2, f);
+}
+static void write_wav(const std::string& path, int channels, int rate, int frames) {
+    std::FILE* f = std::fopen(path.c_str(), "wb");
+    assert(f);
+    const unsigned data = static_cast<unsigned>(frames * channels * 2);
+    std::fwrite("RIFF", 1, 4, f); w32(f, 36 + data); std::fwrite("WAVE", 1, 4, f);
+    std::fwrite("fmt ", 1, 4, f); w32(f, 16); w16(f, 1); w16(f, channels);
+    w32(f, rate); w32(f, rate * channels * 2); w16(f, channels * 2); w16(f, 16);
+    std::fwrite("data", 1, 4, f); w32(f, data);
+    const std::vector<short> zeros(static_cast<size_t>(frames * channels), 0);
+    std::fwrite(zeros.data(), 2, zeros.size(), f);
+    std::fclose(f);
+}
+static void write_corrupt(const std::string& path, unsigned bad_chunk) {
+    std::FILE* f = std::fopen(path.c_str(), "wb");
+    assert(f);
+    std::fwrite("RIFF", 1, 4, f); w32(f, 100); std::fwrite("WAVE", 1, 4, f);
+    std::fwrite("JUNK", 1, 4, f); w32(f, bad_chunk);
+    std::fwrite("abcd", 1, 4, f);
+    std::fclose(f);
+}
+static void touch_file(const std::string& path) {
+    std::FILE* f = std::fopen(path.c_str(), "wb");
+    assert(f);
+    std::fclose(f);
+}
+
+int main() {
+    char tmpl[] = "/tmp/atom-acid-rec-test-XXXXXX";
+    char* d = ::mkdtemp(tmpl);
+    assert(d);
+    const std::string dir = d;
+    const std::string a = dir + "/a.wav";   // 1 s mono 44.1k
+    const std::string b = dir + "/b.wav";   // 2 s stereo 22.05k
+    write_wav(a, 1, 44100, 44100);
+    write_wav(b, 2, 22050, 44100);
+    // Corrupt chunk lengths — including 0xFFFFFFF8, whose 32-bit advance
+    // wraps to 0 — must be rejected promptly, never hang the browser.
+    write_corrupt(dir + "/bad1.wav", 0xFFFFFFF8u);
+    write_corrupt(dir + "/bad2.wav", 0xFFFFFFFFu);
+    touch_file(dir + "/notes.txt");         // must be ignored by list_takes
+
+    assert(wav_seconds(a) == 1);
+    assert(wav_seconds(b) == 2);
+    assert(wav_seconds(dir + "/bad1.wav") == 0);
+    assert(wav_seconds(dir + "/bad2.wav") == 0);
+    assert(wav_seconds(dir + "/missing.wav") == 0);
+
+    struct utimbuf tb {900000000, 900000000};
+    assert(::utime((dir + "/bad1.wav").c_str(), &tb) == 0);
+    assert(::utime((dir + "/bad2.wav").c_str(), &tb) == 0);
+    tb.actime = tb.modtime = 1000000000;
+    assert(::utime(a.c_str(), &tb) == 0);
+    tb.actime = tb.modtime = 1000003600;
+    assert(::utime(b.c_str(), &tb) == 0);
+
+    const auto takes = list_takes(dir);
+    assert(takes.size() == 4);
+    assert(takes[0].name == "b.wav");        // newest first
+    assert(takes[0].seconds == 2);
+    assert(take_time(75) == "01:15");
+    assert(take_size(2048) == "2K");
+
+    // next_take_path never hands out an existing file, even back to back.
+    std::vector<std::string> handed;
+    for (int i = 0; i < 3; ++i) {
+        const std::string p = next_take_path(dir);
+        assert(!file_exists(p));
+        for (const auto& q : handed) assert(p != q);
+        handed.push_back(p);
+        touch_file(p);
+    }
+
+    // Meter: incremental scan of a WAV being appended to arecord-style
+    // (placeholder header, samples streamed behind it). Every sample must
+    // be seen exactly once and full-scale values must latch clip.
+    const std::string live = dir + "/live.wav";
+    {
+        std::FILE* f = std::fopen(live.c_str(), "wb");
+        assert(f);
+        std::fwrite("RIFF", 1, 4, f); w32(f, 36); std::fwrite("WAVE", 1, 4, f);
+        std::fwrite("fmt ", 1, 4, f); w32(f, 16); w16(f, 1); w16(f, 1);
+        w32(f, 44100); w32(f, 88200); w16(f, 2); w16(f, 16);
+        std::fwrite("data", 1, 4, f); w32(f, 0);
+        std::fclose(f);
+    }
+    auto append_sample = [&](short v) {
+        std::FILE* f = std::fopen(live.c_str(), "ab");
+        assert(f);
+        const unsigned char lo = static_cast<unsigned char>(v);
+        const unsigned char hi = static_cast<unsigned char>(static_cast<unsigned short>(v) >> 8);
+        std::fwrite(&lo, 1, 1, f);
+        std::fwrite(&hi, 1, 1, f);
+        std::fclose(f);
+    };
+    long long mpos = 0, moff = -1;
+    bool mclip = false;
+    assert(wav_scan_peak(live, mpos, moff, mclip) == 0.0f && !mclip);
+    append_sample(0); append_sample(16384); append_sample(-8192);
+    float pk = wav_scan_peak(live, mpos, moff, mclip);
+    assert(pk > 0.49f && pk < 0.51f && !mclip);
+    assert(wav_scan_peak(live, mpos, moff, mclip) == 0.0f); // nothing new
+    append_sample(32767);
+    pk = wav_scan_peak(live, mpos, moff, mclip);
+    assert(pk >= 0.999f && mclip);
+
+    // Capture format env overrides: sane values pass, junk falls back.
+    assert(rec_channels() == 1 && rec_rate() == 44100);
+    ::setenv("ATOM_REC_CHANNELS", "2", 1);
+    ::setenv("ATOM_REC_RATE", "48000", 1);
+    assert(rec_channels() == 2 && rec_rate() == 48000);
+    ::setenv("ATOM_REC_CHANNELS", "9", 1);
+    ::setenv("ATOM_REC_RATE", "100", 1);
+    assert(rec_channels() == 1 && rec_rate() == 44100);
+    std::puts("recorder utils ok");
+    return 0;
+}
+CPP
+/tmp/atom-acid-rec-test
+rm -f /tmp/atom-acid-rec-test
+
 echo "ALL CHECKS PASSED"
