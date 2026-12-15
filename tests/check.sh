@@ -747,6 +747,44 @@ int main() {
     ::setenv("ATOM_REC_CHANNELS", "9", 1);
     ::setenv("ATOM_REC_RATE", "100", 1);
     assert(rec_channels() == 1 && rec_rate() == 44100);
+    // Boot-menu Julia background: deterministic per seed, seed-sensitive,
+    // only dim shades (never 4/6), and interesting (best-of scoring must
+    // reject the dull filled-blob candidates).
+    {
+        const JuliaBg b1 = make_julia_bg(12345);
+        const JuliaBg b2 = make_julia_bg(12345);
+        const JuliaBg b3 = make_julia_bg(777);
+        assert(b1.cols == 200 && b1.rows == 120 && b1.cell == 4);
+        assert(b1.shades.size() == 24000);
+        assert(b1.shades == b2.shades);
+        assert(b1.shades != b3.shades);
+        bool seen[8] = {false};
+        long long bright = 0;
+        for (std::uint8_t s : b1.shades) {
+            assert(s == 0 || s == 1 || s == 2 || s == 3 || s == 5 || s == 7);
+            seen[s] = true;
+            if (s == 2 || s == 3) ++bright;
+        }
+        int distinct = 0;
+        for (bool v : seen) distinct += v ? 1 : 0;
+        assert(distinct >= 4);
+        assert(bright > 500);
+        PpmCanvas pc(800, 480);
+        draw_mode_menu(pc, 1, 1, &b1);
+        draw_mode_menu(pc, 0, 3, nullptr); // plain path still works
+        assert(pc.save((dir + "/menu.ppm").c_str()));
+        assert(menu_art_enabled());
+        ::setenv("ATOM_MENU_ART", "0", 1);
+        assert(!menu_art_enabled());
+        ::setenv("ATOM_MENU_ART", "1", 1);
+        assert(menu_art_enabled());
+        ::unsetenv("ATOM_MENU_ART");
+        ::setenv("ATOM_MENU_ART_SEED", "4242", 1);
+        assert(menu_art_seed() == 4242);
+        ::unsetenv("ATOM_MENU_ART_SEED");
+        assert(menu_art_seed() != 0);
+    }
+
     std::puts("recorder utils ok");
     return 0;
 }

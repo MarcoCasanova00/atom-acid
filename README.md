@@ -400,10 +400,19 @@ is why a keyboard's notes were ignored.)
 | `ATOM_FM1_PORT` | MIDI clock port name |
 | `ATOM_ACID_IMPORT_BPM=0` | Don't let an imported file's tempo override the app BPM |
 | `ATOM_UPDATE_BRANCH` | Branch the update check compares (default: current local branch) |
+| `ATOM_MENU_ART=0` | Plain boot-menu background (no procedural Julia art) |
+| `ATOM_MENU_ART_SEED` | Pin the boot-menu Julia art seed (same art every boot) |
 
 ---
 
 ## Update mode (boot menu)
+
+The boot menu sits on a **procedurally generated Julia-set background**:
+a fresh random fractal (dim amber filament shades only, menu panels stay
+opaque on top) is computed once per boot at low resolution — a few
+milliseconds even on the Atom — and blitted as chunky 4 px cells behind
+the menu. `ATOM_MENU_ART=0` disables it; `ATOM_MENU_ART_SEED=<n>` pins
+the seed.
 
 The boot menu includes an **UPDATE** entry.
 

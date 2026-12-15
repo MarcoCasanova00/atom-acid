@@ -121,14 +121,167 @@ private:
     KeyboardInput in_;
 };
 
-inline void draw_mode_menu(Canvas& c, int sel, int update_state = 0) {
+// ---- procedural boot-menu background (static Julia set) -------------------
+// A low-res Julia fractal is generated once per boot (random seed, random
+// constant from a list of attractive-looking ones) and blitted as 4px cells
+// behind the mode menu. Only dim amber shades are used, and the menu's own
+// opaque panels/strips sit on top, so the text stays readable. Generation is
+// 200x120 cells x <=90 iterations - a few ms even on the Atom, once. The
+// menu loop already redraws at ~10 Hz, and horizontal shade runs are merged
+// into single rects, so blitting costs almost nothing.
+// ATOM_MENU_ART=0 disables it (plain background); ATOM_MENU_ART_SEED=<n>
+// pins the seed (reproducible art, also used by the tests).
+struct JuliaBg {
+    int cols = 0, rows = 0, cell = 4;
+    std::vector<std::uint8_t> shades; // rows*cols palette indices 0..7
+    bool empty() const { return shades.empty(); }
+};
+
+inline std::uint64_t splitmix64(std::uint64_t& x) {
+    std::uint64_t z = (x += 0x9E3779B97F4A7C15ull);
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+    return z ^ (z >> 31);
+}
+
+inline bool menu_art_enabled() {
+    const char* e = std::getenv("ATOM_MENU_ART");
+    return !(e && e[0] == '0');
+}
+
+inline std::uint64_t menu_art_seed() {
+    if (const char* e = std::getenv("ATOM_MENU_ART_SEED"); e && *e) {
+        const unsigned long long v = std::strtoull(e, nullptr, 10);
+        if (v) return v;
+    }
+    const auto ns = std::chrono::system_clock::now().time_since_epoch().count();
+    return static_cast<std::uint64_t>(ns) ^
+           (static_cast<std::uint64_t>(::getpid()) << 32) ^ 0xA17C1Dull;
+}
+
+inline JuliaBg make_julia_bg(std::uint64_t seed) {
+    // Curated constants that render as rich filament webs (not filled
+    // blobs) at the zoom used below; seed picks one and jitters it slightly.
+    static const float kConstants[][2] = {
+        {0.285f, 0.01f}, {-0.7269f, 0.1889f}, {-0.8f, 0.156f},
+        {0.355f, 0.355f}, {-0.54f, 0.54f},
+    };
+    constexpr int kCols = 200, kRows = 120, kMaxIter = 90;
+    auto generate = [&](std::uint64_t aseed) {
+        std::uint64_t rng = aseed ? aseed : 0x5EED1234ull;
+        auto rand01 = [&]() {
+            return static_cast<float>(splitmix64(rng) >> 40) *
+                   (1.0f / 16777216.0f);
+        };
+        const int ci_idx = static_cast<int>(
+            splitmix64(rng) % (sizeof(kConstants) / sizeof(kConstants[0])));
+        const float cr = kConstants[ci_idx][0] + (rand01() - 0.5f) * 0.07f;
+        const float ci = kConstants[ci_idx][1] + (rand01() - 0.5f) * 0.07f;
+        const float span = 2.0f + rand01() * 0.7f;          // zoomed-in crop
+        const float cx = (rand01() - 0.5f) * 0.7f;          // centre jitter
+        const float cy = (rand01() - 0.5f) * 0.7f;
+
+        JuliaBg bg;
+        bg.cols = kCols;
+        bg.rows = kRows;
+        bg.cell = 4;
+        bg.shades.assign(static_cast<std::size_t>(kCols * kRows), 0);
+        for (int j = 0; j < kRows; ++j) {
+            for (int i = 0; i < kCols; ++i) {
+                float zx = cx + ((i + 0.5f) / kCols - 0.5f) * span;
+                float zy = cy + ((j + 0.5f) / kRows - 0.5f) * (span * 0.6f);
+                int n = 0;
+                while (n < kMaxIter) {
+                    const float x2 = zx * zx, y2 = zy * zy;
+                    if (x2 + y2 > 16.0f) break;
+                    zy = 2.0f * zx * zy + ci;
+                    zx = x2 - y2 + cr;
+                    ++n;
+                }
+                std::uint8_t shade;
+                if (n >= kMaxIter) {
+                    shade = 1; // filled Julia interior: near-black
+                } else {
+                    // Contour bands by escape time: early escape = far
+                    // background (dark), progressing through olive/tan/
+                    // amber toward bright shade 3 at the late-escape
+                    // boundary band, then back to mid amber inside it. A
+                    // small per-cell hash jitter dithers the band edges.
+                    static const std::uint8_t kBands[8] = {0, 5, 7, 2, 7, 2, 3, 2};
+                    const std::uint32_t h =
+                        (static_cast<std::uint32_t>(i) * 374761393u +
+                         static_cast<std::uint32_t>(j) * 668265263u) ^
+                        static_cast<std::uint32_t>(aseed);
+                    const float jit =
+                        static_cast<float>(h % 1024) / 1024.0f * 0.05f;
+                    float t = static_cast<float>(n) / kMaxIter - jit;
+                    int band = static_cast<int>(t * 8.0f);
+                    if (band < 0) band = 0;
+                    if (band > 7) band = 7;
+                    shade = kBands[band];
+                }
+                bg.shades[static_cast<std::size_t>(j * kCols + i)] = shade;
+            }
+        }
+        return bg;
+    };
+
+    // Some seed/constant/zoom combinations render as dull filled blobs.
+    // Generate a few candidates and keep the most interesting one: plenty
+    // of bright filament cells, penalising a mostly-filled interior.
+    // Still only a few ms each, once, before the menu appears.
+    JuliaBg best;
+    long long best_score = -1;
+    std::uint64_t master = seed ? seed : 0x5EED1234ull;
+    for (int attempt = 0; attempt < 6; ++attempt) {
+        JuliaBg cand = generate(splitmix64(master));
+        long long c3 = 0, c2 = 0, c7 = 0, c5 = 0, c1 = 0;
+        for (std::uint8_t s : cand.shades) {
+            if (s == 3) ++c3;
+            else if (s == 2) ++c2;
+            else if (s == 7) ++c7;
+            else if (s == 5) ++c5;
+            else if (s == 1) ++c1;
+        }
+        const long long total = static_cast<long long>(cand.shades.size());
+        const long long excess_inside = std::max(0LL, c1 - total / 2);
+        const long long score = 2 * c3 + c2 + c7 / 2 + c5 / 4 - 2 * excess_inside;
+        if (score > best_score) {
+            best_score = score;
+            best = std::move(cand);
+        }
+    }
+    return best;
+}
+
+// Blit the Julia grid, merging horizontal runs of equal shade into one rect.
+inline void draw_julia_bg(Canvas& c, const JuliaBg& bg) {
+    for (int j = 0; j < bg.rows; ++j) {
+        const std::uint8_t* row =
+            &bg.shades[static_cast<std::size_t>(j * bg.cols)];
+        int i = 0;
+        while (i < bg.cols) {
+            const std::uint8_t s = row[i];
+            int run = 1;
+            while (i + run < bg.cols && row[i + run] == s) ++run;
+            c.rect(i * bg.cell, j * bg.cell, run * bg.cell, bg.cell, s);
+            i += run;
+        }
+    }
+}
+
+inline void draw_mode_menu(Canvas& c, int sel, int update_state = 0,
+                           const JuliaBg* bg = nullptr) {
     const int W = c.w, H = c.h;
-    c.clear(0);
+    if (bg && !bg->empty()) draw_julia_bg(c, *bg);
+    else c.clear(0);
     c.rect(0, 0, W, 30, 1);
     c.text(8, 8, "ATOM ACID", 3, 2);
     c.text(560, 11, "VOIDBOOK", 2, 1);
     c.rect(0, 30, W, 2, 5);
 
+    // Dark strip behind the title so the fractal never fights the text.
+    c.rect(112, 58, 330, 48, 1);
     c.text(120, 66, "CHOOSE MODE:", 4, 3);
 
     const char* opts[5] = {"RECORDER", "ACID BOX", "GROOVEBOX", "IMPORT MIDI", "UPDATE"};
@@ -148,6 +301,7 @@ inline void draw_mode_menu(Canvas& c, int sel, int update_state = 0) {
         }
     }
 
+    c.rect(0, H - 16, W, 16, 0);
     c.rect(0, H - 16, W, 2, 5);
     c.text(8, H - 14, "UP/DOWN SELECT   ENTER CONFIRM   A=ACID G=GROOVE R=REC I=IMPORT   (AUTO: ACID BOX)", 3, 1);
 }
@@ -738,6 +892,10 @@ inline void draw_menu_screen_fb(ModeChoice& out_mode, SaveChoice& out_save,
 
     for (;;) {
         // --- mode select ---
+        // Fresh procedural art each time the menu appears, generated before
+        // the countdown starts so it never eats into the 8 s auto-boot.
+        const JuliaBg menu_bg =
+            menu_art_enabled() ? make_julia_bg(menu_art_seed()) : JuliaBg{};
         int sel = 1; // 0=RECORDER, 1=ACID BOX (default), 2=GROOVEBOX,
                      // 3=IMPORT MIDI, 4=UPDATE
         auto start = std::chrono::steady_clock::now();
@@ -748,7 +906,7 @@ inline void draw_menu_screen_fb(ModeChoice& out_mode, SaveChoice& out_save,
                 std::chrono::steady_clock::now() - start).count());
             if (left < 0) left = 0;
             const int ustate = update_state ? update_state->load() : 1;
-            draw_mode_menu(fb, sel, ustate);
+            draw_mode_menu(fb, sel, ustate, &menu_bg);
             char buf[64]; std::snprintf(buf, sizeof(buf), "AUTO ACID BOX IN %2ds", left);
             fb.text(520, 460, buf, 2, 1);
             fb.flush();
