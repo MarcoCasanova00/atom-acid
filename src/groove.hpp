@@ -210,11 +210,15 @@ struct DrumKit {
         if (loaded_ && soundIdx >= 0 &&
             soundIdx < static_cast<int>(sounds_.size())) {
             const Sound& s = sounds_[static_cast<std::size_t>(soundIdx)];
+            // pos/frames index pcm_, which holds the whole kit file from byte 0
+            // (header included). Start at this sound's byte offset / 2 and end
+            // at its last sample; without this every drum played the header.
+            const double base = static_cast<double>(s.off) / 2.0;
             v.sound = soundIdx;
-            v.pos = 0.0;
+            v.pos = base;
             v.inc = static_cast<double>(s.rate) / sr_ *
                      pow(2.0, v.tune / 12.0);
-            v.frames = s.frames;
+            v.frames = base + s.frames;
             v.synth = false;
         } else {
             v.sound = -1;
@@ -294,24 +298,32 @@ private:
             std::memcpy(&s.frames, hdr + 52, 4);
             std::memcpy(&s.rate, hdr + 56, 4);
             s.role = std::clamp(static_cast<int>(hdr[60]), 0, kGBDrums - 1);
-            if (s.frames <= 0 || s.off < 0) {
+            if (s.frames <= 0 || s.off < 0 ||
+                s.rate < 1000 || s.rate > 384000) {
                 std::fclose(f);
                 return false;
             }
             tmp.push_back(s);
         }
-        // Data length check before allocating/reading.
+        // Data length check before allocating/reading. Use 64-bit math: on the
+        // 32-bit Atom `frames * 2L` would otherwise overflow for a malformed
+        // header and turn a bad file into a huge (or negative) allocation.
         if (std::fseek(f, 0, SEEK_END) != 0) { std::fclose(f); return false; }
         const long fsize = std::ftell(f);
         for (const auto& s : tmp) {
-            const long need = static_cast<long>(s.off) + s.frames * 2L;
-            if (need > fsize) { std::fclose(f); return false; }
+            const std::int64_t need = static_cast<std::int64_t>(s.off) +
+                static_cast<std::int64_t>(s.frames) * 2;
+            if (need > static_cast<std::int64_t>(fsize)) {
+                std::fclose(f);
+                return false;
+            }
         }
         // Read only up to the last needed sample (the header is tiny).
-        long end = 0;
+        std::int64_t end = 0;
         for (const auto& s : tmp)
-            end = std::max(end, static_cast<long>(s.off) + s.frames * 2L);
-        pcm_.resize(static_cast<std::size_t>(end) / 2);
+            end = std::max(end, static_cast<std::int64_t>(s.off) +
+                               static_cast<std::int64_t>(s.frames) * 2);
+        pcm_.resize(static_cast<std::size_t>(end / 2));
         if (std::fseek(f, 0, SEEK_SET) != 0) { std::fclose(f); return false; }
         if (std::fread(pcm_.data(), 2, pcm_.size(), f) != pcm_.size()) {
             std::fclose(f);

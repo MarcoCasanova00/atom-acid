@@ -898,7 +898,13 @@ std::string backup_path(const std::string& path) { return path + ".bak"; }
         if (std::sscanf(line, " %31s", key) != 1) continue;
         if (!std::strcmp(key, "ATOMACID")) {
             saw_header = true;
-        } else if (!std::strcmp(key, "ppqn")) {
+            continue;
+        }
+        // Ignore everything before the header: a truncated/garbage file must
+        // not leak settings (bpm, knobs) into the runtime before we decide to
+        // fall back to the .bak generation.
+        if (!saw_header) continue;
+        if (!std::strcmp(key, "ppqn")) {
             int q;
             if (std::sscanf(line, "%*s %d", &q) == 1) rt.ppqn.store(std::clamp(q, 1, 960));
         } else if (!std::strcmp(key, "mode")) {

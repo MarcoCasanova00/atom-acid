@@ -231,6 +231,37 @@ int main() {
         peak = std::max(peak, std::abs(kit.next()));
     }
     assert(peak > 0.1f);
+    // Regression: each sound must start at its own byte offset in the kit file,
+    // not at byte 0 (the "DRUM" header). This once made every drum play the
+    // same header bytes.
+    {
+        float one[8] = {1, 1, 1, 1, 1, 1, 1, 1};
+        bool none[8] = {false, false, false, false, false, false, false, false};
+        kit.note_off_all();
+        kit.apply_gains(one, none);
+        kit.set_rate(44100);
+        auto first_expected = [](int idx) {
+            std::FILE* kf = std::fopen("data/drumkit.bin", "rb");
+            assert(kf);
+            std::int32_t off = 0;
+            std::fseek(kf, 8 + 64 * idx + 48, SEEK_SET);
+            assert(std::fread(&off, 4, 1, kf) == 1);
+            std::fseek(kf, off, SEEK_SET);
+            std::uint8_t b[2] = {0, 0};
+            assert(std::fread(b, 2, 1, kf) == 1);
+            std::fclose(kf);
+            std::int16_t v = 0;
+            std::memcpy(&v, b, 2);
+            return static_cast<float>(v) / 32768.0f;
+        };
+        kit.trigger(GB_KICK, 0, 0, 1.0f);
+        const float k0 = kit.next();
+        kit.note_off_all();
+        kit.trigger(GB_SNARE, 12, 0, 1.0f);
+        const float s12 = kit.next();
+        assert(std::fabs(k0 - first_expected(0)) < 1e-4f);
+        assert(std::fabs(s12 - first_expected(12)) < 1e-4f);
+    }
     // synth fallback when the kit is missing
     DrumKit sk;
     assert(!sk.load("/nonexistent"));
