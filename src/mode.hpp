@@ -1081,8 +1081,11 @@ inline int run_recorder(const std::string& base_dir, std::atomic<bool>* quit = n
             lib_msg = "APLAY NOT FOUND (alsa-utils)";
             return;
         }
-        const bool mp3 = t.name.size() >= 4 &&
-                         t.name.substr(t.name.size() - 4) == ".mp3";
+        std::string lowname = t.name;
+        for (char& ch : lowname)
+            ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        const bool mp3 = lowname.size() >= 4 &&
+                         lowname.substr(lowname.size() - 4) == ".mp3";
         if (mp3 && !have_tool("lame")) {
             lib_msg = "LAME NOT FOUND (PLEASE INSTALL LAME)";
             return;
