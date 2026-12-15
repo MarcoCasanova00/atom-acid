@@ -112,6 +112,10 @@ static const Glyph kFont[] = {
     {'#',{0x0A,0x0A,0x1F,0x0A,0x1F,0x0A,0x0A}},
     {'?',{0x0E,0x11,0x01,0x02,0x04,0,0x04}},
     {'_',{0,0,0,0,0,0,0x1F}},
+    {'(',{0x0C,0x18,0x10,0x10,0x10,0x18,0x0C}},
+    {')',{0x06,0x03,0x01,0x01,0x01,0x03,0x06}},
+    {'[',{0x0F,0x08,0x08,0x08,0x08,0x08,0x0F}},
+    {']',{0x1E,0x02,0x02,0x02,0x02,0x02,0x1E}},
 };
 
 inline const Glyph* find_glyph(char c) {
@@ -126,8 +130,36 @@ inline void Canvas::text(int x, int y, const char* s, int shade, int scale) {
     // In 1-bit mode text is always solid foreground — dithering would make
     // glyphs spotty.
     if (bit1 >= 0) shade = shade >= 2 ? 6 : 0;
-    for (const char* p = s; *p; ++p) {
-        const Glyph* g = find_glyph(*p);
+    // Decode UTF-8 codepoints (the footers use U+00B7 middle dots as
+    // separators). Bytes >= 0x80 used to fall through find_glyph's &0x7f
+    // mask and render as stray letters ("B7"); now each codepoint takes
+    // exactly one cell: middle dot -> centred dot, em dash -> '-', times
+    // -> 'x', anything else -> '?'.
+    for (const unsigned char* p = reinterpret_cast<const unsigned char*>(s);
+         *p; ) {
+        unsigned cp = *p++;
+        if (cp >= 0x80) {
+            int extra = cp >= 0xF0 ? 3 : (cp >= 0xE0 ? 2 : (cp >= 0xC0 ? 1 : 0));
+            cp &= (extra == 3) ? 0x07u : (extra == 2) ? 0x0Fu : 0x1Fu;
+            while (extra-- > 0 && (*p & 0xC0) == 0x80)
+                cp = (cp << 6) | (*p++ & 0x3Fu);
+            if (cp == 0xB7) { // middle dot
+                rect(x + 2 * scale, y + 3 * scale, 2 * scale, 2 * scale, shade);
+                x += 6 * scale;
+                continue;
+            }
+            const Glyph* g = find_glyph(cp == 0x2014 ? '-' :
+                                        cp == 0xD7 ? 'x' : '?');
+            if (g) {
+                for (int row = 0; row < 7; ++row)
+                    for (int col = 0; col < 5; ++col)
+                        if (g->rows[row] & (1u << (4 - col)))
+                            rect(x + col * scale, y + row * scale, scale, scale, shade);
+            }
+            x += 6 * scale;
+            continue;
+        }
+        const Glyph* g = find_glyph(static_cast<char>(cp));
         if (g) {
             for (int row = 0; row < 7; ++row)
                 for (int col = 0; col < 5; ++col)
@@ -495,7 +527,7 @@ inline void draw_screen(Canvas& c, const Sequencer& seq, const ViewState& vs) {
     const std::string ptn_c = "SLOT " + std::to_string(Sequencer::slot_of(seq.pattern) + 1) +
                                "/" + std::to_string(Sequencer::kSlots);
     c.text(cx - 44, cy - 16, ptn_c.c_str(), 4, 2);
-    const char* hint[4] = {"KNOBS BELOW", "STEP EDIT: MOVE/EDIT",
+    const char* hint[4] = {"KNOBS BELOW", "STEP EDIT",
                             "GAUGES RIGHT", "BANK A-K"};
     c.text(cx - 64, cy + 8, hint[vs.page & 3], 4, 2);
     const std::string rt = note_label(static_cast<int>(seq.knobs.root_note));
@@ -551,7 +583,7 @@ inline void draw_screen(Canvas& c, const Sequencer& seq, const ViewState& vs) {
     std::snprintf(val[5], sizeof(val[5]), "%+d", seq.transpose_oct);
     std::snprintf(val[6], sizeof(val[6]), "%+d", seq.transpose_semi);
     for (int i = 0; i < 7; ++i) {
-        const int kx = 20 + i * 112;
+        const int kx = 40 + i * 120; // symmetric: CUT wheel was clipped at x<0
         const bool sel = vs.page == 0 && vs.selected == i;
         draw_ring_seg(c, kx, ky, 26, 34, 0, 360, sel ? 4 : 5);
         draw_ring_seg(c, kx, ky, 16, 24, 0, 360, 2);

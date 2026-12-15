@@ -479,6 +479,30 @@ int main() {
         draw_groove_screen(cv, gs, kit, ui);
     }
     assert(cv.save("/tmp/atom-acid-groove-screen.ppm"));
+    // Font coverage: parens/brackets must not fall back to '?', and the
+    // UTF-8 middle dot used as the footer separator renders as ONE small
+    // dot (it used to render as the letters "B7" via the &0x7f mask).
+    assert(find_glyph('(') && find_glyph('(') != find_glyph('?'));
+    assert(find_glyph(')') && find_glyph(')') != find_glyph('?'));
+    assert(find_glyph('[') && find_glyph('[') != find_glyph('?'));
+    assert(find_glyph(']') && find_glyph(']') != find_glyph('?'));
+    struct ProbeCanvas : Canvas {
+        int calls = 0;
+        void clear(int) override {}
+        void flush() override {}
+        void rect(int, int, int, int, int) override { ++calls; }
+    };
+    {
+        ProbeCanvas pc;
+        pc.text(0, 0, "\xC2\xB7", 4, 1); // U+00B7 middle dot
+        assert(pc.calls == 1);
+        ProbeCanvas pc2;
+        pc2.text(0, 0, "(A)[B]", 4, 1);
+        assert(pc2.calls > 20);
+        ProbeCanvas pc3;
+        pc3.text(0, 0, "\xE2\x80\x94", 4, 1); // em dash -> '-' glyph
+        assert(pc3.calls == 5);
+    }
     std::puts("groovebox engine ok");
     return 0;
 }

@@ -103,6 +103,14 @@ Every pattern is a full song or riff. The top bar shows where you are —
 | **CLOCK** | Clock source (AUTO/INT/EXT), PPQN, internal BPM |
 | **SYS** | Read-only info + update status + mod-envelope/analog readout |
 
+**Every acid page, at a glance** (rendered with the app's own drawing code):
+
+| **PARAM — voice knobs** | **STEP — step editor** |
+|---|---|
+| ![ACID PARAM page](docs/shot-param.png) | ![ACID STEP page](docs/shot-step.png) |
+| **CLOCK — tempo & sync** | **SYS — system & update** |
+| ![ACID CLOCK page](docs/shot-clock.png) | ![ACID SYS page](docs/shot-sys.png) |
+
 **PARAM knobs**
 
 | Knob | Range | What it does |
@@ -162,6 +170,8 @@ Once `patterns.dat` exists, later boots load it **as-is** (keypad edits and
 `*` rolls survive a reboot); use the boot menu's IMPORT MIDI entry to add new
 files, or delete `patterns.dat` to rebuild everything from the folder.
 
+![MIDI import screen](docs/shot-import.png)
+
 ### TD-3 patterns (Behringer .sqs / .seq)
 
 Behringer TD-3 pattern banks import straight into the acid sequencer:
@@ -196,6 +206,12 @@ python3 tools/import_td3.py bank.sqs --list     # preview without writing
 ## Recorder mode (boot menu)
 
 The boot menu also offers **RECORDER** (own the box as a WAV recorder).
+
+| **Recorder — live take** | **Library — takes browser** |
+|---|---|
+| ![Recorder screen](docs/shot-recorder.png) | ![Recorder library](docs/shot-library.png) |
+
+![Recorder save destination](docs/shot-rec-save.png)
 
 - Records from the ALSA default capture device (`arecord`, 44.1 kHz mono) to
   `~/recordings/` or an SD card if one is mounted. For a USB interface,
@@ -274,6 +290,16 @@ It has its own identity, instantly distinguishable from the amber acid box:
 a **1-bit PlayLoop-FM-style look** (like the Playdate) — crisp two-tone
 dither graphics with **8 selectable color palettes** (NIGHT, MINT, AMBER,
 BLUE, LILAC, FLAME, BONE, PAPER), picked on the SOUND page's COLORS row.
+
+**Every groovebox page, at a glance:**
+
+![Groovebox PATTERN page](docs/shot-gb-pattern.png)
+
+| **TRACK — instruments** | **SOUND — per-track tweaks** |
+|---|---|
+| ![Groovebox TRACK page](docs/shot-gb-track.png) | ![Groovebox SOUND page](docs/shot-gb-sound.png) |
+| **MIXER — faders** | **TOOLS — ratchet / chance / swing** |
+| ![Groovebox MIXER page](docs/shot-gb-mixer.png) | ![Groovebox TOOLS page](docs/shot-gb-tools.png) |
 
 | Key | Action |
 |---|---|

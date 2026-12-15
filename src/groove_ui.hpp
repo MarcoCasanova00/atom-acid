@@ -250,7 +250,7 @@ inline void draw_gb_tools(Canvas& c, const GrooveState& gs, const DrumKit&,
             char vb[24];
             std::snprintf(vb, sizeof(vb), "%d", vals[r]);
             c.text(340, y + 18, vb, 0, 3);
-            gb_bar(c, 84, y + 64, 400, 18,
+            gb_bar(c, 84, y + 54, 400, 16,
                    static_cast<float>(vals[r]) / static_cast<float>(vmax), 1.0f);
         } else {
             c.rect(60, y, W - 120, rh - 24, 1);
@@ -259,7 +259,7 @@ inline void draw_gb_tools(Canvas& c, const GrooveState& gs, const DrumKit&,
             char vb[24];
             std::snprintf(vb, sizeof(vb), "%d", vals[r]);
             c.text(340, y + 18, vb, 6, 3);
-            gb_bar(c, 84, y + 64, 400, 18,
+            gb_bar(c, 84, y + 54, 400, 16,
                    static_cast<float>(vals[r]) / static_cast<float>(vmax), 1.0f);
         }
     }
