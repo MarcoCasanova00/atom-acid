@@ -24,6 +24,12 @@ if [ -f data/drumkit.bin ]; then
 else
     echo "   warning: data/drumkit.bin missing; groovebox uses the synthesized kit" >&2
 fi
+if [ -f data/wavetables.bin ]; then
+    install -m 0644 data/wavetables.bin /usr/share/atom-acid/wavetables.bin
+    echo "   wavetables.bin -> /usr/share/atom-acid/"
+else
+    echo "   warning: data/wavetables.bin missing; WAVE programs use the built-in tables" >&2
+fi
 
 echo "== seeding MIDI patterns (only if folder is empty)"
 LIVE_MIDI=""

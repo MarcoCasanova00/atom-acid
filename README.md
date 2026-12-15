@@ -326,13 +326,18 @@ BLUE, LILAC, FLAME, BONE, PAPER), picked on the SOUND page's COLORS row.
 | **Enter / NumLock** | Start/stop · cycle PATTERN→TRACK→SOUND→MIXER→TOOLS |
 | **Ctrl+C/V/X** | Bank previous/next (the acid box's 1-8/9-16 half flip does not apply here) |
 
-### Wavetable pack (optional)
+### Wavetable pack (included, plug-and-play)
 
 The eight `W …` bass/lead programs morph between two wavetables. Eight are
-synthesized in code, but an optional pack — 24 curated cycles (Korg MS-2000
-DWGS, Access Virus, Massive, Animoog formants, Spectral Growl) built into
-`data/wavetables.bin` — takes over when present, with the built-ins as
-fallback. Build a pack from your own WAV collection:
+synthesized in code, and a pack of 24 curated cycles (Korg MS-2000 DWGS,
+Access Virus, Massive, Animoog formants, Spectral Growl) ships in
+`data/wavetables.bin` — it is **loaded automatically at boot** (from the
+repo, `/usr/share/atom-acid/`, or `~/.atom-acid/`), no setting needed, and
+the WAVE programs prefer its tables. "Optional" only meant the app still
+boots without the file: a missing pack falls back to the eight built-in
+tables for those programs. Drums, the classic bass/lead programs and the
+acid voice never use wavetables either way. You can also build your own
+pack from a WAV collection:
 
 ```
 python3 tools/build_wavetables.py --src /path/to/wavetable-collection -o data/wavetables.bin
