@@ -66,6 +66,8 @@ The LK22's numpad controls everything. NumLock must be ON.
 | `Enter` | Start / stop transport |
 | `NumLock` | Cycle pages: PARAM → STEP → CLOCK → SYS |
 
+**Reboot the app from anywhere:** press `KP7` + `KP9` + `KP2` together (numpad or top-row digits) inside any section — boot menu, acid box, groovebox, recorder, import. The three keys' normal actions are deferred to release, so forming the chord has no side effects and single taps still work. The app exits cleanly and the runit service restarts it to the boot menu.
+
 ### Top row (Copy / Cut / Paste)
 
 The LK22's top row sends standard **Ctrl combos**. Atom Acid maps them:

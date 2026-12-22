@@ -420,6 +420,65 @@ inline std::string find_keypad(const char* override_path) {
     return best;
 }
 
+// App-reboot chord, active everywhere the keyboard reader runs (boot menu,
+// recorder, import, acid box, groovebox): holding KP7 + KP9 + KP2 together
+// (numpad or top-row digits) exits the app so runit restarts it into the boot
+// menu. The three keys' normal actions are deferred until release, so forming
+// the chord never changes the selected pattern/knob or triggers recorder
+// actions; a single tap still fires as usual on release.
+struct RebootChordFilter {
+    int down[3] = {0, 0, 0};
+    int pending_code[3] = {0, 0, 0};
+    bool pending[3] = {false, false, false};
+    bool fired = false;
+
+    static int slot(int code) {
+        if (code == KEY_KP7 || code == KEY_7) return 0;
+        if (code == KEY_KP9 || code == KEY_9) return 1;
+        if (code == KEY_KP2 || code == KEY_2) return 2;
+        return -1;
+    }
+
+    // Feed one EV_KEY event. Normal events (and replayed single taps) are
+    // handed to `emit(code, value)`; returns true when the full chord has
+    // been pressed and the app should quit/restart.
+    template <class Emit>
+    bool feed(int code, int value, Emit emit) {
+        const int s = slot(code);
+        if (s < 0) {
+            emit(code, value);
+            return false;
+        }
+        if (value == 0) {
+            if (down[s] > 0) --down[s];
+            if (down[0] == 0 && down[1] == 0 && down[2] == 0) {
+                const bool was_fired = fired;
+                fired = false;
+                // Not a chord: replay each key tapped while we were waiting
+                // as a normal press so single taps still do their action.
+                for (int i = 0; i < 3; ++i) {
+                    const bool p = pending[i];
+                    pending[i] = false;
+                    if (!was_fired && p) emit(pending_code[i], 1);
+                }
+            }
+            return false;
+        }
+        if (value == 2) return false; // ignore autorepeat
+        if (down[s] == 0) {
+            pending[s] = true;
+            pending_code[s] = code;
+        }
+        if (down[s] < 4) ++down[s];
+        if (down[0] > 0 && down[1] > 0 && down[2] > 0) {
+            fired = true;
+            pending[0] = pending[1] = pending[2] = false;
+            return true;
+        }
+        return false;
+    }
+};
+
 // Run the reader until quit is set. Non-blocking; safe to join at shutdown.
 // Multi-device keyboard reader: listens on EVERY keyboard-capable evdev device
 // at once (internal laptop keyboard, USB keypad, USB keyboard...). No exclusive
@@ -427,6 +486,7 @@ inline std::string find_keypad(const char* override_path) {
 class KeyboardInput {
 public:
     ~KeyboardInput() { close_all(); }
+    void set_reboot_target(std::atomic<bool>* q) { reboot_target_ = q; }
     bool open_all(const char* override_path = nullptr) {
         override_ = override_path;
         scan();
@@ -482,8 +542,16 @@ public:
                         std::fprintf(stderr, "[input] %s code=%d value=%d\n",
                                      devs_[i].path.c_str(), ev.code,
                                      static_cast<int>(ev.value));
-                    if (queue_.size() < 256)
+                    if (reboot_target_) {
+                        const bool reboot = chord_.feed(
+                            ev.code, static_cast<int>(ev.value),
+                            [this](int c, int v) {
+                                if (queue_.size() < 256) queue_.emplace_back(c, v);
+                            });
+                        if (reboot) reboot_target_->store(true);
+                    } else if (queue_.size() < 256) {
                         queue_.emplace_back(ev.code, static_cast<int>(ev.value));
+                    }
                 }
             }
             // drop devices that disappeared
@@ -538,12 +606,15 @@ private:
     std::vector<Dev> devs_;
     std::deque<std::pair<int, int>> queue_; // pending (code, value) events
     const char* override_ = nullptr;
+    std::atomic<bool>* reboot_target_ = nullptr;
+    RebootChordFilter chord_;
     std::chrono::steady_clock::time_point last_scan_{};
 };
 
 inline void keypad_run(KeypadTarget& t, const char* override_path,
                        std::atomic<bool>& quit) {
     KeyboardInput in;
+    in.set_reboot_target(&quit);
     in.open_all(override_path);
     while (!quit.load()) {
         int code = 0, value = 0;

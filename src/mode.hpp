@@ -109,7 +109,10 @@ inline std::string find_keyboard_dev() {
 
 class KeyReader {
 public:
-    bool open() { return in_.open_all(); }
+    bool open(std::atomic<bool>* quit = nullptr) {
+        if (quit) in_.set_reboot_target(quit);
+        return in_.open_all();
+    }
     bool poll(KeyEvent& out, int timeout_ms) {
         int code = 0, value = 0;
         if (!in_.poll(timeout_ms, code, value)) return false;
@@ -907,7 +910,7 @@ inline void draw_menu_screen_fb(ModeChoice& out_mode, SaveChoice& out_save,
         return;
     }
     KeyReader kr;
-    kr.open();
+    kr.open(quit);
 
     for (;;) {
         // --- mode select ---
@@ -1185,7 +1188,7 @@ inline int run_recorder(const std::string& base_dir, std::atomic<bool>* quit = n
         return 1;
     }
     KeyReader kr;
-    kr.open();
+    kr.open(quit);
 
     std::string dir = base_dir;
     ensure_dir(dir);

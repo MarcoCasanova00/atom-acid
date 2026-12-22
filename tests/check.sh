@@ -61,6 +61,81 @@ int main() {
 CPP
 /tmp/atom-acid-input-test
 
+echo "== global reboot chord (KP7+KP9+KP2)"
+g++ -O2 -std=c++17 -I src -x c++ -o /tmp/atom-acid-chord-test - <<'CPP'
+#include "input.hpp"
+#include <cassert>
+#include <cstdio>
+#include <utility>
+#include <vector>
+using namespace acid;
+
+static void run(RebootChordFilter& f, int code, int value, std::vector<std::pair<int,int>>& out) {
+    f.feed(code, value, [&](int c, int v) { out.emplace_back(c, v); });
+}
+
+int main() {
+    // Single taps still fire once, on release, with no reboot.
+    {
+        RebootChordFilter f;
+        std::vector<std::pair<int,int>> out;
+        run(f, KEY_KP7, 1, out); assert(out.empty());
+        run(f, KEY_KP7, 2, out); assert(out.empty()); // autorepeat ignored
+        run(f, KEY_KP7, 0, out);
+        assert(out.size() == 1 && out[0].first == KEY_KP7 && out[0].second == 1);
+        out.clear();
+        run(f, KEY_2, 1, out); run(f, KEY_2, 0, out);
+        assert(out.size() == 1 && out[0].first == KEY_2 && out[0].second == 1);
+    }
+    // Two keys together (not a chord) both replay as taps.
+    {
+        RebootChordFilter f;
+        std::vector<std::pair<int,int>> out;
+        run(f, KEY_KP7, 1, out);
+        run(f, KEY_KP9, 1, out);
+        run(f, KEY_KP9, 0, out);
+        run(f, KEY_KP7, 0, out);
+        assert(out.size() == 2);
+        bool saw7 = false, saw9 = false;
+        for (auto& e : out) { saw7 |= e.first == KEY_KP7; saw9 |= e.first == KEY_KP9; }
+        assert(saw7 && saw9);
+    }
+    // Full chord (numpad) triggers reboot on third press; releases are silent.
+    {
+        RebootChordFilter f;
+        std::vector<std::pair<int,int>> out;
+        bool reboot = false;
+        reboot |= f.feed(KEY_KP7, 1, [&](int c, int v){ out.emplace_back(c,v); });
+        reboot |= f.feed(KEY_KP9, 1, [&](int c, int v){ out.emplace_back(c,v); });
+        assert(!reboot && out.empty());
+        reboot |= f.feed(KEY_KP2, 1, [&](int c, int v){ out.emplace_back(c,v); });
+        assert(reboot && out.empty());
+        // Releases after firing do not replay taps.
+        f.feed(KEY_KP2, 0, [&](int c, int v){ out.emplace_back(c,v); });
+        f.feed(KEY_KP9, 0, [&](int c, int v){ out.emplace_back(c,v); });
+        f.feed(KEY_KP7, 0, [&](int c, int v){ out.emplace_back(c,v); });
+        assert(out.empty());
+        // Filter is usable again after all keys are up.
+        reboot = f.feed(KEY_KP7, 1, [&](int c, int v){ out.emplace_back(c,v); });
+        reboot |= f.feed(KEY_KP7, 0, [&](int c, int v){ out.emplace_back(c,v); });
+        assert(!reboot && out.size() == 1 && out[0].first == KEY_KP7);
+    }
+    // Mixed top-row / numpad also forms the chord.
+    {
+        RebootChordFilter f;
+        bool reboot = false;
+        reboot |= f.feed(KEY_7, 1, [](int,int){});
+        reboot |= f.feed(KEY_KP9, 1, [](int,int){});
+        assert(!reboot);
+        reboot |= f.feed(KEY_KP2, 1, [](int,int){});
+        assert(reboot);
+    }
+    std::puts("reboot chord ok");
+    return 0;
+}
+CPP
+/tmp/atom-acid-chord-test
+
 echo "== MIDI legato round-trip (seeds)"
 TMP=$(mktemp -d)
 g++ -O2 -std=c++17 -I src tools/make_seed_midi.cpp -o /tmp/atom-acid-make-seed

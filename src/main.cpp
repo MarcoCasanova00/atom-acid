@@ -1617,7 +1617,7 @@ int run_import_menu(Runtime& rt, std::atomic<bool>* quit) {
     FbCanvas fb;
     if (!fb.open()) return 0;
     KeyReader kr;
-    kr.open();
+    kr.open(quit);
 
     auto removable_source = []() -> std::string {
         const std::string sd = find_sd_mount();
@@ -2111,6 +2111,7 @@ int main(int argc, char** argv) {
         if (mc == ModeChoice::Groove) break;
         run_recorder(rec_dir, &rt.quit);
     }
+    if (rt.quit.load()) return 0;
     const int rc = (mc == ModeChoice::Groove) ? run_groove_target(rt)
                                               : run_target(rt);
     if (update_thread.joinable()) update_thread.join();
