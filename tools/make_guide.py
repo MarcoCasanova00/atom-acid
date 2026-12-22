@@ -552,7 +552,7 @@ def build(workdir):
     story.append(kv_table([
         ("KP1-8", "PATTERN: select pattern 1-8 · TRACK/SOUND/MIXER: select track."),
         ("+ / -", "PATTERN: toggle the step under the cursor · TRACK: cycle the sound · SOUND/MIXER/TOOLS: adjust the value."),
-        ("0", "PATTERN: clear step · TRACK: mute · SOUND/MIXER/TOOLS: reset the value."),
+        ("0", "PATTERN: clear step · TRACK: mute · SOUND/MIXER/TOOLS: reset the value (TEMPO row: tap tempo)."),
         ("* (hold)", "Roll a fresh pattern into the current slot (tap is safe)."),
         ("/", "HOLD to regenerate the whole 32-pattern bank (a tap is ignored - safety)."),
         ("Left/Right", "Step cursor (PATTERN/TOOLS) or mixer column (MIXER)."),
@@ -570,7 +570,7 @@ def build(workdir):
         ("TRACK", "Per-track sound choice (108 kit sounds / 8 bass + 8 lead programs), tune, mute."),
         ("SOUND", "SOUND/TUNE/LEVEL for drums; PROGRAM/LEVEL for melodic tracks; plus the COLORS palette row."),
         ("MIXER", "1-bit faders per track + master + FX send, with peak markers."),
-        ("TOOLS", "Per-step ratchet (1-4) and chance (0-100%) for the selected drum cell, plus global swing (0-75%)."),
+        ("TOOLS", "Per-step ratchet (1-4) and chance (0-100%) for the selected drum cell, plus global swing (0-75%) and TEMPO (shared BPM 40-300, +/- adjusts live, 0 tap tempo)."),
     ], LIME))
     story.append(Spacer(1, 5 * mm))
     story.append(gallery([

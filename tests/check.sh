@@ -541,6 +541,8 @@ int main() {
     keypad_key(t, KEY_UP, 1); assert(sel.load() == 1);
     keypad_key(t, KEY_DOWN, 1); assert(sel.load() == 0);
     keypad_key(t, KEY_DOWN, 1); assert(sel.load() == 0);
+    sel.store(2);
+    keypad_key(t, KEY_UP, 1); assert(sel.load() == 3); // TOOLS TEMPO row
     keypad_key(t, KEY_KPASTERISK, 2); assert(!gro.load());
     // UI renders all five pages (incl. TOOLS) without crashing, including a
     // melodic track whose SOUND row cursor differs from the track index
@@ -618,6 +620,42 @@ int main() {
     peak = 0.0f;
     for (int i = 0; i < 22050; ++i) peak = std::max(peak, std::abs(rt.kit.next()));
     assert(peak == 0.0f);
+    // TOOLS TEMPO row: +/- adjusts the shared BPM (clamped 40..300),
+    // 0 on that row is a tap-tempo key, and the row cursor clamps at 3.
+    rt.page.store(4);
+    rt.selected.store(3);
+    rt.base_bpm.store(130.0f);
+    rt.inc.store(1);
+    handle_groove_tools(rt);
+    assert(rt.base_bpm.load() == 131.0f);
+    rt.dec.store(1);
+    handle_groove_tools(rt);
+    assert(rt.base_bpm.load() == 130.0f);
+    rt.base_bpm.store(300.0f);
+    rt.inc.store(5);
+    handle_groove_tools(rt);
+    assert(rt.base_bpm.load() == 300.0f);
+    rt.base_bpm.store(40.0f);
+    rt.dec.store(5);
+    handle_groove_tools(rt);
+    assert(rt.base_bpm.load() == 40.0f);
+    rt.base_bpm.store(130.0f);
+    rt.cmd_rst.store(true);
+    handle_groove_tools(rt); // first tap arms the timer
+    assert(rt.base_bpm.load() == 130.0f);
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    rt.cmd_rst.store(true);
+    handle_groove_tools(rt); // second tap ~120 BPM, smoothed from 130
+    assert(rt.base_bpm.load() > 120.0f && rt.base_bpm.load() < 130.0f);
+    rt.selected.store(99);
+    handle_groove_tools(rt);
+    assert(rt.selected.load() == 3);
+    // SWING row still works alongside TEMPO
+    rt.selected.store(2);
+    rt.inc.store(1);
+    const int old_swing = rt.gst.swing;
+    handle_groove_tools(rt);
+    assert(rt.gst.swing == old_swing + 5);
     std::puts("transport gate ok");
     return 0;
 }

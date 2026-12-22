@@ -611,13 +611,15 @@ constexpr long long kClockTimeoutMs = 700;
     }
 }
 
-// TOOLS page (4): per-step ratchet/chance for the cursor drum cell + swing.
+// TOOLS page (4): per-step ratchet/chance for the cursor drum cell + global
+// swing and tempo. TEMPO row: +/- adjusts the shared BPM (1 BPM per press,
+// 40..300), 0 = tap tempo.
 [[maybe_unused]] void handle_groove_tools(Runtime& rt) {
     std::lock_guard<std::mutex> lock(rt.mu);
     const int ps = rt.pat_set.exchange(-1);
     if (ps >= 0 && ps < kGBDrums) rt.gst.curTrack = ps;
     const int t = std::clamp(rt.gst.curTrack, 0, kGBDrums - 1);
-    const int row = std::clamp(rt.selected.load(), 0, 2);
+    const int row = std::clamp(rt.selected.load(), 0, 3);
     const int s = std::clamp(rt.sel_pad.load(), 0, kGBSteps - 1);
     rt.gst.curTrack = t;
     rt.gst.curStep = s;
@@ -627,6 +629,32 @@ constexpr long long kClockTimeoutMs = 700;
     const int dir = n - d;
     const bool resetCmd = rt.cmd_rst.exchange(false);
     if (!dir && !resetCmd) return;
+    if (row == 3) { // TEMPO (global)
+        static auto last_tap = std::chrono::steady_clock::time_point{};
+        static bool have_tap = false;
+        static float smooth = 130.0f;
+        if (dir != 0) {
+            const int nb = std::clamp(
+                static_cast<int>(rt.base_bpm.load()) + dir, 40, 300);
+            rt.base_bpm.store(static_cast<float>(nb));
+            smooth = static_cast<float>(nb); // keep tap tempo in sync
+        } else {
+            const auto now = std::chrono::steady_clock::now();
+            if (!have_tap) {
+                smooth = rt.base_bpm.load();
+            } else {
+                const double dt = std::chrono::duration<double>(now - last_tap).count();
+                if (dt > 0.2 && dt < 2.0) {
+                    const float inst = static_cast<float>(60.0 / dt);
+                    smooth = smooth * 0.7f + inst * 0.3f;
+                    rt.base_bpm.store(std::clamp(smooth, 40.0f, 300.0f));
+                }
+            }
+            last_tap = now;
+            have_tap = true;
+        }
+        return;
+    }
     GrooveState::Step& st = rt.gst.step(t, s); // drum cell
     if (row == 0) { // RATCHET 1..4
         st.ratchet = static_cast<std::uint8_t>(
@@ -2023,7 +2051,7 @@ int run_groove_target(Runtime& rt) {
                 ui.selRow = std::clamp(sel, 0,
                     (snap.curTrack < kGBDrums ? 3 : 2));
             } else if (ui.page == 4) {
-                ui.selRow = std::clamp(sel, 0, 2); // TOOLS row
+                ui.selRow = std::clamp(sel, 0, 3); // TOOLS row
             } else {
                 ui.selRow = std::clamp(sel, 0, kGBTracks - 1);
             }
@@ -2047,6 +2075,7 @@ int run_groove_target(Runtime& rt) {
     audio_thread.join();
     kpad_thread.join();
     save_groove_bank(rt.gst);
+    save_bank(rt); // persist shared tempo/knobs set from groovebox TOOLS
     return 0;
 }
 #endif // USE_ALSA

@@ -313,14 +313,14 @@ BLUE, LILAC, FLAME, BONE, PAPER), picked on the SOUND page's COLORS row.
 | **TRACK — instruments** | **SOUND — per-track tweaks** |
 |---|---|
 | ![Groovebox TRACK page](docs/shot-gb-track.png) | ![Groovebox SOUND page](docs/shot-gb-sound.png) |
-| **MIXER — faders** | **TOOLS — ratchet / chance / swing** |
+| **MIXER — faders** | **TOOLS — ratchet / chance / swing / tempo** |
 | ![Groovebox MIXER page](docs/shot-gb-mixer.png) | ![Groovebox TOOLS page](docs/shot-gb-tools.png) |
 
 | Key | Action |
 |---|---|
 | **KP1–8** | PATTERN: select pattern · TRACK/SOUND/MIXER: select track |
 | **+ / −** | PATTERN: toggle step · TRACK: cycle sound (8 bass/lead programs incl. WAVE wavetable) · SOUND/MIXER/TOOLS: adjust value |
-| **0** | PATTERN: clear step · TRACK: mute · SOUND/MIXER: reset |
+| **0** | PATTERN: clear step · TRACK: mute · SOUND/MIXER: reset · TOOLS TEMPO row: tap tempo |
 | **\*** (hold) | Roll a fresh pattern into the slot (tap safe) |
 | **/** | **Hold** to regenerate the whole 32-pattern bank (a quick tap is ignored — safety) |
 | **← →** | Step cursor (PATTERN/TOOLS) / mixer column (MIXER) |
@@ -353,7 +353,7 @@ overridable with `ATOM_WAVETABLES`. The pack is ~12 KB and ships in
 there. The acid voice is unaffected: it never
 uses wavetables.
 
-### TOOLS page (ratchet / chance / swing)
+### TOOLS page (ratchet / chance / swing / tempo)
 
 Pick a drum track (KP1-8) and step (←→), then:
 
@@ -362,6 +362,10 @@ Pick a drum track (KP1-8) and step (←→), then:
 | RATCHET | 1–4 hits per step (fills the step) | 1 |
 | CHANCE | probability the step sounds each loop (deterministic, stays groovy) | 100% |
 | SWING | shift every off-beat 16th later (global, amount 0–75) | 0 |
+| TEMPO | shared BPM, 40–300 (`+ / −` = 1 BPM per press; `0` = tap tempo) | current BPM |
+
+Tempo changes inside the groovebox take effect live and are saved with the
+bank on exit, so the next boot (acid box or groovebox) starts at the same BPM.
 
 On the PATTERN page, ratchets show as dots on the cell and a reduced chance
 as a side tick.

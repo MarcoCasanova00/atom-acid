@@ -228,7 +228,7 @@ inline void draw_gb_mixer(Canvas& c, const GrooveState& gs, const DrumKit&,
     gb_footer(c, "KP1-8 TRACK   LEFT/RIGHT COL   +/- LEVEL   0 RESET   ENTER PLAY");
 }
 
-// ---- page 4: TOOLS (ratchet / chance / swing) ----
+// ---- page 4: TOOLS (ratchet / chance / swing / tempo) ----
 inline void draw_gb_tools(Canvas& c, const GrooveState& gs, const DrumKit&,
                           const GrooveUIState& ui) {
     const int W = c.w;
@@ -238,32 +238,31 @@ inline void draw_gb_tools(Canvas& c, const GrooveState& gs, const DrumKit&,
     gb_header(c, buf, ui.curPat, ui.bpm);
     const auto& st = gs.pats[ui.curPat][ui.track][ui.selCol];
     const int y0 = 70, rh = 100;
-    const char* labels[3] = {"RATCHET", "CHANCE", "SWING"};
-    int vals[3] = {st.ratchet, st.chance, gs.swing};
-    for (int r = 0; r < 3; ++r) {
+    const char* labels[4] = {"RATCHET", "CHANCE", "SWING", "TEMPO"};
+    int vals[4] = {st.ratchet, st.chance, gs.swing, ui.bpm};
+    for (int r = 0; r < 4; ++r) {
         const int y = y0 + r * rh;
-        const bool sel = r == ui.selRow && ui.selRow < 3;
+        const bool sel = r == ui.selRow;
+        const int vmax = r == 0 ? 4 : (r == 1 ? 100 : (r == 2 ? 75 : 300));
+        const float barv = r == 3
+            ? static_cast<float>(vals[r] - 40) / 260.0f
+            : static_cast<float>(vals[r]) / static_cast<float>(vmax);
+        char vb[24];
+        if (r == 3) std::snprintf(vb, sizeof(vb), "%d BPM", vals[r]);
+        else std::snprintf(vb, sizeof(vb), "%d", vals[r]);
         if (sel) {
             c.rect(60, y, W - 120, rh - 24, 6);
             c.text(84, y + 18, labels[r], 0, 3);
-            const int vmax = r == 0 ? 4 : (r == 1 ? 100 : 75);
-            char vb[24];
-            std::snprintf(vb, sizeof(vb), "%d", vals[r]);
             c.text(340, y + 18, vb, 0, 3);
-            gb_bar(c, 84, y + 54, 400, 16,
-                   static_cast<float>(vals[r]) / static_cast<float>(vmax), 1.0f);
+            gb_bar(c, 84, y + 54, 400, 16, barv, 1.0f);
         } else {
             c.rect(60, y, W - 120, rh - 24, 1);
             c.text(84, y + 18, labels[r], 6, 3);
-            const int vmax = r == 0 ? 4 : (r == 1 ? 100 : 75);
-            char vb[24];
-            std::snprintf(vb, sizeof(vb), "%d", vals[r]);
             c.text(340, y + 18, vb, 6, 3);
-            gb_bar(c, 84, y + 54, 400, 16,
-                   static_cast<float>(vals[r]) / static_cast<float>(vmax), 1.0f);
+            gb_bar(c, 84, y + 54, 400, 16, barv, 1.0f);
         }
     }
-    gb_footer(c, "KP1-8 TRACK   +/- VALUE   0 RESET   ARROWS MOVE   SWING IS GLOBAL");
+    gb_footer(c, "KP1-8 TRK  +/- VALUE  0 RESET/TAP  ARROWS MOVE  TEMPO: +/- BPM");
 }
 
 inline void draw_groove_screen(Canvas& c, const GrooveState& gs,

@@ -455,7 +455,7 @@
       <tr><th>Key</th><th>Action</th></tr>
       <tr><td><kbd>KP1–8</kbd></td><td>PATTERN: select pattern · TRACK/SOUND/MIXER: select track</td></tr>
       <tr><td><kbd>+ / −</kbd></td><td>PATTERN: toggle step · TRACK: cycle sound · SOUND/MIXER/TOOLS: adjust value</td></tr>
-      <tr><td><kbd>0</kbd></td><td>PATTERN: clear step · TRACK: mute · SOUND/MIXER/TOOLS: reset</td></tr>
+      <tr><td><kbd>0</kbd></td><td>PATTERN: clear step · TRACK: mute · SOUND/MIXER/TOOLS: reset (TOOLS TEMPO row: tap tempo)</td></tr>
       <tr><td><kbd>*</kbd> (hold)</td><td>Roll a fresh pattern into the current slot (tap safe)</td></tr>
       <tr><td><kbd>/</kbd></td><td><b>Hold</b> to regenerate the whole 32-pattern bank (a tap is ignored — safety)</td></tr>
       <tr><td><kbd>← →</kbd></td><td>Step cursor (PATTERN/TOOLS) / mixer column (MIXER)</td></tr>
@@ -465,11 +465,13 @@
     </table>
     </div>
 
-    <h3>TOOLS page — ratchet / chance / swing</h3>
+    <h3>TOOLS page — ratchet / chance / swing / tempo</h3>
     <p>On the TOOLS page, KP1–8 pick a drum track and ←→ a step: RATCHET
       (1–4 hits per step), CHANCE (probability the step sounds each loop,
-      deterministic) and SWING (global off-beat shift, 0–75%). The PATTERN page
-      marks ratchets as dots and reduced chance as a side tick on the cell.</p>
+      deterministic) and SWING (global off-beat shift, 0–75%). Up/Down also
+      reaches the TEMPO row: +/- changes the shared BPM (40–300) live, and 0
+      taps the tempo. The PATTERN page marks ratchets as dots and reduced
+      chance as a side tick on the cell.</p>
     <p>The BASS/LEAD programs are now 8 each: the first four are classic
       TB-style; the WAVE programs use the groovebox's own synthesized wavetable
       oscillator (sine, band-limited saw, pulse, formants, hoover, pluck, glass)
