@@ -28,6 +28,11 @@ struct GrooveUIState {
     float peak = 0.0f;    // last audio peak for the mixer marker
 };
 
+// "1 KICK", "4 CHAT", ... — the KP1-8 key number a track answers to.
+inline void gb_track_key_label(int t, char* buf, std::size_t n) {
+    std::snprintf(buf, n, "%d %s", t + 1, gb_track_name(t));
+}
+
 inline const char* gb_palette_name(int i) {
     static const char* names[kBit1PaletteCount] = {
         "NIGHT", "MINT", "AMBER", "BLUE", "LILAC", "FLAME", "BONE", "PAPER"};
@@ -73,7 +78,9 @@ inline void draw_gb_pattern(Canvas& c, const GrooveState& gs, const DrumKit&,
     for (int t = 0; t < rows; ++t) {
         const int y = gy + t * rw;
         const bool drumRow = t < kGBDrums;
-        c.text(10, y + rw / 2 - 4, gb_track_name(t), t == ui.selRow ? 6 : 5, 1);
+        char tl[24];
+        gb_track_key_label(t, tl, sizeof(tl));
+        c.text(10, y + rw / 2 - 4, tl, t == ui.selRow ? 6 : 5, 1);
         for (int s = 0; s < cols; ++s) {
             const int x = gx + s * cw;
             const GrooveState::Step& st = gs.pats[ui.curPat][t][s];
@@ -121,17 +128,22 @@ inline void draw_gb_pattern(Canvas& c, const GrooveState& gs, const DrumKit&,
 // ---- page 1: TRACK (choose instrument per track) ----
 inline void draw_gb_track(Canvas& c, const GrooveState& gs, const DrumKit& kit,
                           const GrooveUIState& ui) {
-    gb_header(c, "TRACK", ui.curPat, ui.bpm);
+    char hdr[64];
+    std::snprintf(hdr, sizeof(hdr), "TRACK [%d %s]",
+                  ui.selRow + 1, gb_track_name(ui.selRow));
+    gb_header(c, hdr, ui.curPat, ui.bpm);
     const int y0 = 52, rh = 46;
     for (int t = 0; t < kGBTracks; ++t) {
         const int y = y0 + t * rh;
         const bool sel = t == ui.selRow;
+        char nb[32];
+        gb_track_key_label(t, nb, sizeof(nb));
         if (sel) {
             c.rect(20, y, 760, rh - 6, 6);
-            c.text(34, y + 10, gb_track_name(t), 0, 2);
+            c.text(34, y + 10, nb, 0, 2);
         } else {
             c.rect(20, y, 760, rh - 6, 1);
-            c.text(34, y + 10, gb_track_name(t), 6, 2);
+            c.text(34, y + 10, nb, 6, 2);
         }
         char b[64];
         if (t < kGBDrums) {
@@ -140,8 +152,8 @@ inline void draw_gb_track(Canvas& c, const GrooveState& gs, const DrumKit& kit,
         } else {
             std::snprintf(b, sizeof(b), "%s", gb_program_name(t, gs.sound[t]));
         }
-        c.text(170, y + 13, b, sel ? 0 : 5, 2);
-        gb_bar(c, 470, y + 14, 220, 16, gs.level[t]);
+        c.text(190, y + 13, b, sel ? 0 : 5, 2);
+        gb_bar(c, 480, y + 14, 210, 16, gs.level[t]);
         if (gs.mute[t]) c.text(700, y + 10, "MUTE", 3, 2);
     }
     gb_footer(c, "KP1-8 TRACK   +/- SOUND   0 MUTE   UP/DOWN MOVE");
@@ -152,7 +164,8 @@ inline void draw_gb_sound(Canvas& c, const GrooveState& gs, const DrumKit& kit,
                           const GrooveUIState& ui) {
     const int W = c.w;
     char buf[96];
-    std::snprintf(buf, sizeof(buf), "SOUND  [%s]", gb_track_name(ui.track));
+    std::snprintf(buf, sizeof(buf), "SOUND  [%d %s]",
+                  ui.track + 1, gb_track_name(ui.track));
     gb_header(c, buf, ui.curPat, ui.bpm);
     const bool drum = ui.track < kGBDrums;
     const int nrows = (drum ? 3 : 2) + 1; // + COLORS row
@@ -192,6 +205,20 @@ inline void draw_gb_sound(Canvas& c, const GrooveState& gs, const DrumKit& kit,
             gb_bar(c, 300, y + 18, 300, 20, rows[r].v, rows[r].vmax);
         }
     }
+    // Key strip: every track's KP number at a glance while editing one track.
+    const int ky = 336;
+    c.text(40, ky, "TRACK KEYS", 5, 1);
+    const int bw = 82, bgap = 8, bx0 = 40;
+    for (int t = 0; t < kGBTracks; ++t) {
+        const int x = bx0 + t * (bw + bgap);
+        const bool cur = t == ui.track;
+        if (cur) c.rect(x, ky + 20, bw, 54, 6);
+        else c.rect(x, ky + 20, bw, 54, 1);
+        char kb[32];
+        std::snprintf(kb, sizeof(kb), "%d", t + 1);
+        c.text(x + 8, ky + 28, kb, cur ? 0 : 6, 3);
+        c.text(x + 8, ky + 56, gb_track_name(t), cur ? 0 : 5, 1);
+    }
     gb_footer(c, "KP1-8 TRACK   UP/DOWN ROW   +/- VALUE   0 RESET");
 }
 
@@ -214,7 +241,10 @@ inline void draw_gb_mixer(Canvas& c, const GrooveState& gs, const DrumKit&,
         c.rect(x, y0, cw, fh, 1);
         const int fill = static_cast<int>(fh * std::clamp(v / vmax, 0.0f, 1.0f));
         if (fill > 0) c.rect(x, y0 + fh - fill, cw, fill, 6);
-        const char* nm = master ? "MASTER" : (fx ? "FX" : gb_track_name(col));
+        char nm[24];
+        if (master) std::snprintf(nm, sizeof(nm), "MASTER");
+        else if (fx) std::snprintf(nm, sizeof(nm), "FX");
+        else gb_track_key_label(col, nm, sizeof(nm));
         c.text(x + 6, y0 + fh + 6, nm, sel ? 0 : 5, 1);
         if (!master && !fx && ui.peak > 0.01f) {
             const int py = y0 + fh - static_cast<int>(
@@ -233,8 +263,8 @@ inline void draw_gb_tools(Canvas& c, const GrooveState& gs, const DrumKit&,
                           const GrooveUIState& ui) {
     const int W = c.w;
     char buf[96];
-    std::snprintf(buf, sizeof(buf), "TOOLS  [%s  S%02d]",
-                  gb_track_name(ui.track), ui.selCol + 1);
+    std::snprintf(buf, sizeof(buf), "TOOLS  [%d %s  S%02d]",
+                  ui.track + 1, gb_track_name(ui.track), ui.selCol + 1);
     gb_header(c, buf, ui.curPat, ui.bpm);
     const auto& st = gs.pats[ui.curPat][ui.track][ui.selCol];
     const int y0 = 70, rh = 100;

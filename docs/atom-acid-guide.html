@@ -453,7 +453,7 @@
     <div class="tablewrap">
     <table>
       <tr><th>Key</th><th>Action</th></tr>
-      <tr><td><kbd>KP1–8</kbd></td><td>PATTERN: select pattern · TRACK/SOUND/MIXER: select track</td></tr>
+      <tr><td><kbd>KP1–8</kbd></td><td>PATTERN: select pattern · TRACK/SOUND/MIXER/TOOLS: select track by its on-screen number (<code>1 KICK … 4 CHAT … 8 LEAD</code>)</td></tr>
       <tr><td><kbd>+ / −</kbd></td><td>PATTERN: toggle step · TRACK: cycle sound · SOUND/MIXER/TOOLS: adjust value</td></tr>
       <tr><td><kbd>0</kbd></td><td>PATTERN: clear step · TRACK: mute · SOUND/MIXER/TOOLS: reset (TOOLS TEMPO row: tap tempo)</td></tr>
       <tr><td><kbd>*</kbd> (hold)</td><td>Roll a fresh pattern into the current slot (tap safe)</td></tr>
@@ -464,6 +464,15 @@
       <tr><td><kbd>Ctrl+C/V/X</kbd></td><td>Bank previous/next (the acid box's 1-8/9-16 half flip does not apply here)</td></tr>
     </table>
     </div>
+
+    <h3>Track key numbers on screen</h3>
+    <p>Every groovebox page labels tracks with the number key that selects
+      them: PATTERN and TRACK rows read <code>1 KICK</code>, <code>2 SNARE</code>,
+      <code>3 CLAP</code>, <code>4 CHAT</code> … <code>8 LEAD</code>; the SOUND
+      page adds a persistent <b>TRACK KEYS</b> strip with the current track
+      highlighted; MIXER columns carry the same prefixes; and the TOOLS header
+      shows the current track number and name. On PATTERN, KP1–8 choose a
+      pattern; on TRACK / SOUND / MIXER / TOOLS, KP1–8 choose the track.</p>
 
     <h3>TOOLS page — ratchet / chance / swing / tempo</h3>
     <p>On the TOOLS page, KP1–8 pick a drum track and ←→ a step: RATCHET
@@ -491,17 +500,45 @@
       </figure>
       <figure class="cyan">
         <img class="screen" src="shot-gb-sound.png" alt="Groovebox SOUND page">
-        <figcaption><b>SOUND</b> — per-sound rows and the palette selector.</figcaption>
+        <figcaption><b>SOUND</b> — track number, rows, palette selector and TRACK KEYS strip.</figcaption>
       </figure>
       <figure class="amber">
         <img class="screen" src="shot-gb-track.png" alt="Groovebox TRACK page">
-        <figcaption><b>TRACK</b> — instrument per track.</figcaption>
+        <figcaption><b>TRACK</b> — instrument per track, key-numbered 1–8.</figcaption>
       </figure>
       <figure class="violet">
         <img class="screen" src="shot-gb-mixer.png" alt="Groovebox MIXER page">
-        <figcaption><b>MIXER</b> — 1-bit faders, master and FX send.</figcaption>
+        <figcaption><b>MIXER</b> — 1-bit faders and key-numbered columns.</figcaption>
+      </figure>
+      <figure class="amber">
+        <img class="screen" src="shot-gb-tools.png" alt="Groovebox TOOLS page">
+        <figcaption><b>TOOLS</b> — ratchet / chance / swing / tempo.</figcaption>
       </figure>
     </div>
+
+    <h3>Cheat sheets &amp; sound library</h3>
+    <p>Poster-style PNG references live in <code>docs/</code> and are generated
+      from the app's real kit and program tables by
+      <code>tools/make_cheatsheets.py</code> (Pillow only). Open the images at
+      full size for printing:</p>
+    <div class="split">
+      <div class="card">
+        <h3><a href="cheatsheet-acid-box.png">ACID BOX cheat sheet</a></h3>
+        <p>Transport, banks, PARAM/STEP/CLOCK/SYS pages, reboot chord and the
+          LK22 quick key index.</p>
+        <p><span class="chip amber">PNG</span> <span class="chip amber">PORTRAIT</span></p>
+      </div>
+      <div class="card">
+        <h3><a href="cheatsheet-groovebox.png">GROOVEBOX cheat sheet</a></h3>
+        <p>Track keys 1–8, PATTERN/TRACK/SOUND/MIXER/TOOLS pages, tempo, sound
+          picking and recovery.</p>
+        <p><span class="chip">PNG</span> <span class="chip">KEY NUMBERS</span></p>
+      </div>
+    </div>
+    <figure class="cyan">
+      <a href="sound-library-groovebox.png"><img class="screen" src="sound-library-groovebox.png" alt="Groovebox sound library — 108 kit samples and 16 synth programs"></a>
+      <figcaption><b>SOUND LIBRARY</b> — all 108 MC-303 kit samples (KICK 01–12 · SNARE 13–31 · CLAP 32–38 · CHAT 39–44 · OHAT 45–51 · PERC 52–108), 8 BASS + 8 LEAD programs, track defaults, palettes and tools.</figcaption>
+    </figure>
   </section>
 
   <!-- ================= 8 MIDI CC ================= -->

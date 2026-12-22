@@ -10,6 +10,7 @@
     <a href="#quick-start"><b>QUICK START</b></a> ·
     <a href="#the-keypad-dareu-lk22"><b>KEYPAD</b></a> ·
     <a href="#the-groovebox-mc-303-style"><b>GROOVEBOX</b></a> ·
+    <a href="#visual-cheat-sheets"><b>CHEAT SHEETS</b></a> ·
     <a href="#build--install"><b>BUILD</b></a> ·
     <a href="#troubleshooting"><b>TROUBLESHOOTING</b></a>
   </p>
@@ -45,6 +46,26 @@
 1. Plug in the LK22 keypad (NumLock ON).
 2. Boot the Atom. After 8s it auto-selects ACID BOX and starts playing.
 3. Use the keypad to navigate (see the Keypad map).
+```
+
+---
+
+## Visual cheat sheets
+
+Printable, poster-style quick references (PNG) generated from the app's real
+data — the sound library is read directly from `data/drumkit.bin` and
+`src/groove.hpp`, so it cannot drift from what the box plays.
+
+| ACID BOX | GROOVEBOX |
+|---|---|
+| [![ACID BOX cheat sheet](docs/cheatsheet-acid-box.png)](docs/cheatsheet-acid-box.png) | [![GROOVEBOX cheat sheet](docs/cheatsheet-groovebox.png)](docs/cheatsheet-groovebox.png) |
+
+**[Sound library — all 108 MC-303 kit samples + 16 bass/lead programs](docs/sound-library-groovebox.png)**
+
+Regenerate after changing sounds or keys:
+
+```sh
+python3 tools/make_cheatsheets.py    # needs Pillow + Lato/Fira Code (DejaVu fallback)
 ```
 
 ---
@@ -310,6 +331,13 @@ BLUE, LILAC, FLAME, BONE, PAPER), picked on the SOUND page's COLORS row.
 
 ![Groovebox PATTERN page](docs/shot-gb-pattern.png)
 
+Track key numbers are shown directly on screen: PATTERN/TRACK rows are prefixed
+`1 KICK … 4 CHAT … 8 LEAD`, the SOUND page has a persistent `TRACK KEYS`
+strip with the current track highlighted, MIXER columns are labelled
+`1 KICK … 8 LEAD`, and the TOOLS header shows the current `key track`.
+On the PATTERN page itself KP1–8 select patterns; on TRACK / SOUND / MIXER /
+TOOLS they select the track with the matching number.
+
 | **TRACK — instruments** | **SOUND — per-track tweaks** |
 |---|---|
 | ![Groovebox TRACK page](docs/shot-gb-track.png) | ![Groovebox SOUND page](docs/shot-gb-sound.png) |
@@ -318,7 +346,7 @@ BLUE, LILAC, FLAME, BONE, PAPER), picked on the SOUND page's COLORS row.
 
 | Key | Action |
 |---|---|
-| **KP1–8** | PATTERN: select pattern · TRACK/SOUND/MIXER: select track |
+| **KP1–8** | PATTERN: select pattern · TRACK/SOUND/MIXER/TOOLS: select track by its on-screen number (`1 KICK … 4 CHAT … 8 LEAD`) |
 | **+ / −** | PATTERN: toggle step · TRACK: cycle sound (8 bass/lead programs incl. WAVE wavetable) · SOUND/MIXER/TOOLS: adjust value |
 | **0** | PATTERN: clear step · TRACK: mute · SOUND/MIXER: reset · TOOLS TEMPO row: tap tempo |
 | **\*** (hold) | Roll a fresh pattern into the slot (tap safe) |
@@ -563,12 +591,16 @@ OpenRB-338 project.
 src/dsp.hpp        voice: envelopes, ladder filter, drive, siren, echo/reverb
 src/sequencer.hpp  patterns, lengths, clock, bank
 src/ui.hpp         amber canvas, framebuffer + PPM backends, pages
+src/groove.hpp     MC-303 kit loader, groovebox engine, bass/lead programs
+src/groove_ui.hpp  groovebox 1-bit screens (PATTERN/TRACK/SOUND/MIXER/TOOLS)
 src/midi.hpp       SMF import (full-length, tempo, bends) + writer
 src/generator.hpp  genre + wail generative engine
 src/input.hpp      USB keypad controller (evdev)
 src/main.cpp       runtime, ALSA audio/clock, persistence
 deploy/            install.sh, runit service, systemd unit
 tests/             check.sh — full verification
+tools/             guide/cheatsheet renderers, drumkit + wavetable builders
+docs/              guide HTML/PDF, screenshots, cheat sheets, sound library
 ```
 
 ---

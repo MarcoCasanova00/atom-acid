@@ -438,6 +438,16 @@ int main() {
         assert(std::isfinite(s));
     }
     assert(gb_program_count(GB_BASS) == 8 && gb_program_count(GB_LEAD) == 8);
+    // On-screen track key labels: KP1 = KICK, KP4 = CHAT, KP8 = LEAD.
+    {
+        char lb[32];
+        gb_track_key_label(GB_KICK, lb, sizeof(lb));
+        assert(std::strcmp(lb, "1 KICK") == 0);
+        gb_track_key_label(GB_CHAT, lb, sizeof(lb));
+        assert(std::strcmp(lb, "4 CHAT") == 0);
+        gb_track_key_label(GB_LEAD, lb, sizeof(lb));
+        assert(std::strcmp(lb, "8 LEAD") == 0);
+    }
     assert(gb_program(GB_LEAD, 4).waveA == WavTables::kHoover);
     // Voice runs the wavetable path without NaN and produces sound
     Voice v;
