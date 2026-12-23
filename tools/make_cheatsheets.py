@@ -552,19 +552,21 @@ def make_groove_sheet():
         ]),
         ("TRACK — INSTRUMENTS", LIME, [
             ("keys", ["KP1", "…", "KP8"], "Select track — numbers are shown on every row"),
-            ("keys", ["+ / -"], "Cycle sound: drums 01–108 kit samples · BASS/LEAD 1–8 programs"),
+            ("keys", ["+ / -"], "Cycle sound: any of all 108 kit samples on every drum track · BASS/LEAD 1–8 programs"),
+            ("keys", ["← →"], "Jump to the previous / next sample family (KICK … PERC) on the current track"),
             ("keys", ["0"], "Toggle MUTE for the selected track"),
             ("keys", ["↑ ↓"], "Move track cursor"),
-            ("text", "Every track can load any kit sample; the role only sets the default and the row's place in the grid."),
+            ("text", "All 108 samples are open on every drum lane; the role is only the default/label. TRACK shows #nnn/108."),
         ]),
         ("SOUND — TWEAK + PALETTE", CYAN, [
             ("keys", ["KP1", "…", "KP8"], "Select track"),
             ("keys", ["↑ ↓"], "Select row: SOUND/PROGRAM · TUNE · LEVEL · COLORS"),
-            ("keys", ["+ / -"], "Adjust value / cycle sound or program"),
+            ("keys", ["+ / -"], "SOUND row 0: cycle ALL 108 kit samples (any family) · other rows adjust value"),
+            ("keys", ["← →"], "On SOUND row 0: jump to the prev/next sample family (KICK → SNARE → … → PERC)"),
             ("keys", ["0"], "Reset row (SOUND row 0 = role default: kick→606 BD, …)"),
-            ("text", "Drums: SOUND, TUNE (±24 st), LEVEL (0–1.5), COLORS. Bass/lead: PROGRAM, LEVEL, COLORS."),
-            ("text", "SOUND row shows role + index (PERC #52/108); WAVE rows show WAVE PACK 24 or WAVE BUILT-IN."),
-            ("text", "COLORS row cycles 8 palettes: NIGHT MINT AMBER BLUE LILAC FLAME BONE PAPER."),
+            ("text", "Drums: SOUND, TUNE, LEVEL, COLORS · Synth: PROGRAM, LEVEL, COLORS."),
+            ("text", "SOUND row shows flat index + family (#052/108 PERC); any drum lane can load all 108. WAVE rows show WAVE PACK 24 / WAVE BUILT-IN."),
+            ("text", "COLORS: NIGHT MINT AMBER BLUE LILAC FLAME BONE PAPER."),
         ]),
     ]
 
@@ -590,7 +592,7 @@ def make_groove_sheet():
         ]),
         ("SOUND PICKER + PALETTES", BLUE, [
             ("text", "Drum kit: 108 samples in 6 families — 12 KICK · 19 SNARE · 7 CLAP · 6 CHAT · 7 OHAT · 57 PERC."),
-            ("text", "PERC is large because the MC-303 ROM packs all Latin/percussion, toms, congas, noise and FX hits there; SOUND labels role + index and 0 returns to role default."),
+            ("text", "PERC is large because the MC-303 ROM packs all Latin/percussion, toms, congas, noise and FX hits there. Role = label/default, not a limit: every drum lane can pick all 108; ←→ jumps family, 0 resets to role default."),
             ("text", "Synth: 8 BASS programs + 8 LEAD programs, including WAVE wavetable voices."),
             ("text", "Full index: see docs/sound-library-groovebox.png (kit 01–108 + programs 1–8)."),
         ]),
@@ -826,7 +828,7 @@ def make_sound_library():
     ty2 = by0 + 134
     body2 = font("mono_med", 17)
     for ln in wrap(d,
-                   "TRACK or SOUND: +/- cycles the sound 001→108 (BASS/LEAD 1→8). Any drum track may load any sample; the role only sets the default. SOUND page tunes drums ±24 st, mixes LEVEL, and picks one of 8 1-bit palettes. TOOLS page sets RATCHET, CHANCE, SWING and the shared TEMPO (BPM).",
+                   "TRACK or SOUND: +/- cycles the sound 001→108 (BASS/LEAD 1→8). Any drum track may load any sample; the role only sets the default. ←→ jumps sample families on TRACK / SOUND row 0. SOUND page tunes drums ±24 st, mixes LEVEL, and picks one of 8 1-bit palettes. TOOLS page sets RATCHET, CHANCE, SWING and the shared TEMPO (BPM).",
                    body2, ww - 40):
         d.text((wx + 20, ty2), ln, font=body2, fill=MUTED)
         ty2 += 24

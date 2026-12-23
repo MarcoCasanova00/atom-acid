@@ -347,11 +347,11 @@ TOOLS they select the track with the matching number.
 | Key | Action |
 |---|---|
 | **KP1–8** | PATTERN: select pattern · TRACK/SOUND/MIXER/TOOLS: select track by its on-screen number (`1 KICK … 4 CHAT … 8 LEAD`) |
-| **+ / −** | PATTERN: toggle step · TRACK: cycle sound (8 bass/lead programs incl. WAVE wavetable) · SOUND/MIXER/TOOLS: adjust value |
+| **+ / −** | PATTERN: toggle step · TRACK: cycle ANY of the 108 kit samples on every drum track (or 8 bass/lead programs incl. WAVE wavetable) · SOUND/MIXER/TOOLS: adjust value |
 | **0** | PATTERN: clear step · TRACK: mute · SOUND/MIXER: reset · SOUND row 0: return to role default · TOOLS: reset row (TEMPO row = tap tempo; CLOCK row = AUTO) |
 | **\*** (hold) | Roll a fresh pattern into the slot (tap safe) |
 | **/** | **Hold** to regenerate the whole 32-pattern bank (a quick tap is ignored — safety) |
-| **← →** | Step cursor (PATTERN/TOOLS) / mixer column (MIXER) |
+| **← →** | Step cursor (PATTERN/TOOLS) / mixer column (MIXER) · jump to prev/next sample family on TRACK or SOUND row 0 |
 | **↑ ↓** | Track cursor (PATTERN/TRACK) / parameter row (SOUND/TOOLS) |
 | **Enter / NumLock** | Start/stop · cycle PATTERN→TRACK→SOUND→MIXER→TOOLS |
 | **Ctrl+C/V/X** | Bank previous/next (the acid box's 1-8/9-16 half flip does not apply here) |
@@ -361,11 +361,13 @@ TOOLS they select the track with the matching number.
 The authentic MC-303 kit has **108 samples in six families**: 12 KICK,
 19 SNARE, 7 CLAP, 6 CHAT, 7 OHAT and 57 PERC. The PERC family holds all the
 Latin/percussion, tom, conga, noise and effect hits from the original ROM,
-so it naturally fills over half the flat 1–108 sound list. All 108 samples
-stay directly selectable with `+ / −`; the SOUND page now labels the role and
-index (`PERC #52/108`, …), and pressing `0` on the SOUND row jumps straight
-back to the track's role default (kick → `606 BD`, snare → `606 SD`, …) so
-you can never get stuck in the PERC range.
+so it naturally fills over half the flat 1–108 sound list. The role is only
+the lane's default and a browsing label, **not a restriction**: every drum
+track can select all 108 samples with `+ / −` (`#001/108 … #108/108` shown on
+TRACK/SOUND). On TRACK, or on the SOUND page's SOUND row, `← / →` jumps to the
+first sample of the previous/next family (KICK → SNARE → CLAP → CHAT → OHAT →
+PERC → KICK), and pressing `0` on the SOUND row jumps back to the track's
+role default (kick → `606 BD`, snare → `606 SD`, …).
 
 ### Wavetable pack (included, plug-and-play)
 

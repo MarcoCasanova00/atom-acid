@@ -551,11 +551,11 @@ def build(workdir):
                                                     spaceBefore=4, spaceAfter=4)))
     story.append(kv_table([
         ("KP1-8", "PATTERN: select pattern 1-8 · TRACK/SOUND/MIXER: select track."),
-        ("+ / -", "PATTERN: toggle the step under the cursor · TRACK: cycle the sound · SOUND/MIXER/TOOLS: adjust the value."),
+        ("+ / -", "PATTERN: toggle the step · TRACK/SOUND row 0: cycle ANY of the 108 kit samples on every drum track (or 8 bass/lead programs) · SOUND/MIXER/TOOLS: adjust the value."),
         ("0", "PATTERN: clear step · TRACK: mute · SOUND/MIXER/TOOLS: reset the value (TEMPO row: tap tempo)."),
         ("* (hold)", "Roll a fresh pattern into the current slot (tap is safe)."),
         ("/", "HOLD to regenerate the whole 32-pattern bank (a tap is ignored - safety)."),
-        ("Left/Right", "Step cursor (PATTERN/TOOLS) or mixer column (MIXER)."),
+        ("Left/Right", "Step cursor (PATTERN/TOOLS), mixer column (MIXER), or jump sample family on TRACK / SOUND row 0."),
         ("Up/Down", "Track cursor (PATTERN/TRACK) or parameter row (SOUND/TOOLS)."),
         ("Enter / NumLock", "Start/stop · cycle the five pages (PATTERN->TRACK->SOUND->MIXER->TOOLS)."),
         ("Ctrl+C/V/X", "Bank previous/next (the acid box's 1-8/9-16 half flip does not apply here)."),
@@ -567,7 +567,7 @@ def build(workdir):
                                                    spaceBefore=4, spaceAfter=4)))
     story.append(kv_table([
         ("PATTERN", "8x16 1-bit grid; velocity = dither density; level tick under each drum; ratchet dots and chance tick per drum cell."),
-        ("TRACK", "Per-track sound choice (108 kit sounds / 8 bass + 8 lead programs), tune, mute."),
+        ("TRACK", "Per-track sound choice (any of all 108 kit sounds on every drum track / 8 bass + 8 lead programs), tune, mute. Left/Right jumps sample families."),
         ("SOUND", "SOUND/TUNE/LEVEL for drums; PROGRAM/LEVEL for melodic tracks; plus the COLORS palette row."),
         ("MIXER", "1-bit faders per track + master + FX send, with peak markers."),
         ("TOOLS", "Per-step ratchet (1-4) and chance (0-100%) for the selected drum cell, plus global swing (0-75%) and TEMPO (shared BPM 40-300, +/- adjusts live, 0 tap tempo)."),

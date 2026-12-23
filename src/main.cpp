@@ -57,6 +57,7 @@ struct Runtime {
     std::atomic<bool> play{true};
     std::atomic<int> inc{0};
     std::atomic<int> dec{0};
+    std::atomic<int> fam_delta{0};      // groovebox: prev/next sample family
     // Page + edit state (driven by UI keys / MIDI CCs).
     std::atomic<int> page{0};           // 0 PARAM, 1 STEP, 2 CLOCK, 3 SYS
     std::atomic<int> sel_pad{-1};
@@ -557,7 +558,14 @@ constexpr long long kClockTimeoutMs = 700;
     const int n = rt.inc.exchange(0);
     const int d = rt.dec.exchange(0);
     const int dir = n - d;
+    const int fam = rt.fam_delta.exchange(0);
     const bool resetCmd = rt.cmd_rst.exchange(false);
+    auto apply_family_jumps = [&](int track, int jumps) {
+        if (jumps == 0 || track < 0 || track >= kGBDrums) return;
+        const int step = jumps > 0 ? 1 : -1;
+        for (int k = 0; k < (jumps > 0 ? jumps : -jumps); ++k)
+            rt.gst.sound[track] = rt.kit.family_jump(rt.gst.sound[track], step);
+    };
 
     if (page == 4) {
         handle_groove_tools(rt);
@@ -591,6 +599,7 @@ constexpr long long kClockTimeoutMs = 700;
             rt.selected.store(ps); // keep the cursor in sync
         }
         rt.gst.curTrack = std::clamp(rt.selected.load(), 0, kGBTracks - 1);
+        apply_family_jumps(rt.gst.curTrack, fam);
         if (dir != 0) {
             const int t = rt.gst.curTrack;
             const int cnt = t < kGBDrums
@@ -620,6 +629,7 @@ constexpr long long kClockTimeoutMs = 700;
             const int cnt = (t < kGBDrums)
                 ? std::max(1, rt.kit.sound_count())
                 : gb_program_count(t);
+            apply_family_jumps(t, fam);
             if (dir != 0) {
                 rt.gst.sound[t] = (rt.gst.sound[t] + dir + cnt) % cnt;
                 if (t == GB_BASS) apply_gb_program(rt.gbass, GB_BASS, rt.gst.sound[t]);
@@ -2110,7 +2120,7 @@ int run_groove_target(Runtime& rt) {
                      &rt.sel_pad, &rt.pat_set, &rt.step_count, &rt.gen_roll, &rt.gen_song,
                      &rt.base_bpm, &rt.pat_delta, &rt.bank_delta, &rt.half_toggle,
                      &rt.panic, &rt.clock_mode, &rt.ppqn, &rt.cmd_acc, &rt.cmd_sli,
-                     &rt.cmd_rst, &rt.rev_depth, &rt.groove};
+                     &rt.cmd_rst, &rt.rev_depth, &rt.groove, &rt.fam_delta};
     std::thread kpad_thread([&] {
         keypad_run(kt, std::getenv("ATOM_KEYPAD"), rt.quit);
     });

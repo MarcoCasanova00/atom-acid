@@ -189,6 +189,23 @@ struct DrumKit {
         return first_idx_[track];
     }
 
+    // Jump to the first sample of the next/previous role family, wrapping
+    // around. Fast browsing helper: the role is only a default/group label,
+    // never a restriction — every drum lane can still play any of the 108.
+    int family_jump(int sound, int dir) const {
+        if (!loaded_ || sounds_.empty()) return 0;
+        const int n = static_cast<int>(sounds_.size());
+        const int cur = std::clamp(sound, 0, n - 1);
+        const int from = sound_role(cur);
+        const int step = (dir >= 0) ? 1 : -1;
+        for (int k = 1; k <= kGBDrums; ++k) {
+            const int r = ((from + step * k) % kGBDrums + kGBDrums) % kGBDrums;
+            const int d = default_sound(r);
+            if (d >= 0) return d;
+        }
+        return cur;
+    }
+
     // path: binary kit file; empty = default lookup list.
     bool load(const char* path) {
         loaded_ = false;

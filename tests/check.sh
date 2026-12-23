@@ -16,12 +16,13 @@ g++ -O2 -std=c++17 -I src -x c++ -o /tmp/atom-acid-input-test -pthread - <<'CPP'
 #include <cstdio>
 using namespace acid;
 int main() {
-    std::atomic<int> sel{0}, inc{0}, dec{0}, page{0}, pset{-1};
-    std::atomic<bool> play{true}, gro{false}, gso{false};
+    std::atomic<int> sel{0}, inc{0}, dec{0}, page{0}, pset{-1}, fam{0};
+    std::atomic<bool> play{true}, gro{false}, gso{false}, groove{true};
     std::atomic<float> bpm{130.0f};
     KeypadTarget t{&sel, &play, &inc, &dec, &page, nullptr, &pset, nullptr,
                    &gro, &gso, &bpm, nullptr, nullptr, nullptr, nullptr,
                    nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
+    t.fam_delta = &fam;
     keypad_key(t, KEY_KP1, 1);  assert(pset.load() == 0);
     keypad_key(t, KEY_KP8, 1);  assert(pset.load() == 7);
     keypad_key(t, KEY_KPPLUS, 2); assert(inc.load() == 2);
@@ -55,6 +56,19 @@ int main() {
     assert(bd.load() == 0);   // plain C is the CLOCK page, not bank nav
     assert(page.load() == 2);
     keypad_key(t, KEY_KPPLUS, 0); assert(inc.load() == 2);
+    // Groovebox TRACK page: LEFT/RIGHT jump sample families, UP/DOWN move tracks.
+    t.groove = &groove;
+    page.store(1); sel.store(2); fam.store(0);
+    keypad_key(t, KEY_RIGHT, 1); assert(fam.load() == 1 && sel.load() == 2);
+    keypad_key(t, KEY_LEFT, 1);  assert(fam.load() == 0 && sel.load() == 2);
+    keypad_key(t, KEY_UP, 1);    assert(sel.load() == 3);
+    keypad_key(t, KEY_DOWN, 1);  assert(sel.load() == 2);
+    // Groovebox SOUND page: LEFT/RIGHT jumps families on the SOUND row, but
+    // still changes parameter rows when the cursor is elsewhere.
+    page.store(2); sel.store(0); fam.store(0);
+    keypad_key(t, KEY_RIGHT, 1); assert(fam.load() == 1 && sel.load() == 0);
+    sel.store(1);
+    keypad_key(t, KEY_LEFT, 1);  assert(sel.load() == 0 && fam.load() == 1);
     std::puts("keypad mapping ok");
     return 0;
 }
@@ -297,6 +311,20 @@ int main() {
     }
     assert(kit.default_sound(GB_KICK) == 0);
     assert(kit.default_sound(GB_SNARE) == 12);
+    // Family-jump browsing walks every role in the flat 1..108 kit and wraps.
+    // A family is only a label/default: no track is restricted to its role.
+    {
+        const int starts[6] = {0, 12, 31, 38, 44, 51};
+        for (int r = 0; r < kGBDrums; ++r) {
+            assert(kit.sound_role(starts[r]) == r);
+            assert(kit.family_jump(starts[r], +1) == starts[(r + 1) % kGBDrums]);
+            assert(kit.family_jump(starts[r], -1) ==
+                   starts[(r + kGBDrums - 1) % kGBDrums]);
+        }
+        assert(kit.family_jump(4, +1) == 12);    // mid-KICK -> first SNARE
+        assert(kit.family_jump(20, +1) == 31);   // mid-SNARE -> first CLAP
+        assert(kit.family_jump(20, -1) == 0);    // mid-SNARE -> first KICK
+    }
     kit.set_rate(48000);
     float peak = 0.0f;
     for (int i = 0; i < 48000; ++i) {
@@ -336,6 +364,12 @@ int main() {
         const float s12 = kit.next();
         assert(std::fabs(k0 - first_expected(0)) < 1e-4f);
         assert(std::fabs(s12 - first_expected(12)) < 1e-4f);
+        // Cross-family sample on any drum lane: KICK can play the last PERC
+        // hit (index 107), not only its role's samples.
+        kit.note_off_all();
+        kit.trigger(GB_KICK, 107, 0, 1.0f);
+        const float kp = kit.next();
+        assert(std::fabs(kp - first_expected(107)) < 1e-4f);
     }
     // synth fallback when the kit is missing
     DrumKit sk;
@@ -750,6 +784,49 @@ int main() {
     rt.dec.store(0);
     handle_groove_ui(rt);
     assert(rt.gst.sound[GB_KICK] == 0);
+    // Every drum lane can cycle through all 108 kit samples (not just the
+    // 4..57 samples of its role family), and LEFT/RIGHT jumps families.
+    for (int t = 0; t < kGBDrums; ++t) {
+        rt.page.store(1);
+        rt.selected.store(t);
+        rt.gst.curTrack = t;
+        rt.gst.sound[t] = 0;
+        for (int k = 0; k < 108; ++k) {
+            rt.inc.store(1);
+            handle_groove_ui(rt);
+            assert(rt.gst.sound[t] == (k + 1) % 108);
+        }
+        rt.dec.store(1);
+        handle_groove_ui(rt);
+        assert(rt.gst.sound[t] == 107);
+        rt.gst.sound[t] = 0;
+        rt.fam_delta.store(1);
+        handle_groove_ui(rt);
+        assert(rt.gst.sound[t] == 12);   // first SNARE from KICK
+        rt.gst.sound[t] = 0;
+        rt.fam_delta.store(2);           // queued key repeat jumps twice
+        handle_groove_ui(rt);
+        assert(rt.gst.sound[t] == 31);   // KICK -> SNARE -> CLAP
+        rt.gst.sound[t] = 0;
+        rt.fam_delta.store(-2);          // ...and wraps backwards
+        handle_groove_ui(rt);
+        assert(rt.gst.sound[t] == 44);   // KICK -> PERC -> OHAT
+        rt.gst.sound[t] = 0;
+        rt.fam_delta.store(-1);
+        handle_groove_ui(rt);
+        assert(rt.gst.sound[t] == 51);   // first PERC from KICK
+    }
+    // SOUND page row 0 uses the same unrestricted selector + family jump.
+    rt.page.store(2);
+    rt.selected.store(0);
+    rt.gst.curTrack = GB_SNARE;
+    rt.gst.sound[GB_SNARE] = 107;
+    rt.inc.store(1);
+    handle_groove_ui(rt);
+    assert(rt.gst.sound[GB_SNARE] == 0);
+    rt.fam_delta.store(-1);
+    handle_groove_ui(rt);
+    assert(rt.gst.sound[GB_SNARE] == 51);
     // AUTO transport: an external START that arms the groovebox must stay
     // armed across the next UI pass instead of being restarted immediately.
     rt.page.store(0);

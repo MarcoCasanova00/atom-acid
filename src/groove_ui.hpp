@@ -154,18 +154,26 @@ inline void draw_gb_track(Canvas& c, const GrooveState& gs, const DrumKit& kit,
             c.rect(20, y, 760, rh - 6, 1);
             c.text(34, y + 10, nb, 6, 2);
         }
-        char b[64];
+        char b[64], sub[64];
         if (t < kGBDrums) {
             std::snprintf(b, sizeof(b), "%s  TUN %+d", kit.sound_name(gs.sound[t]),
                           gs.tune[t]);
+            // The index is the flat kit index (1..108), not a family-local
+            // number: every drum track can load any sample in the kit.
+            std::snprintf(sub, sizeof(sub), "#%03d/%d %s",
+                          gs.sound[t] + 1, kit.sound_count(),
+                          kit.role_name(kit.sound_role(gs.sound[t])));
         } else {
             std::snprintf(b, sizeof(b), "%s", gb_program_name(t, gs.sound[t]));
+            std::snprintf(sub, sizeof(sub), "PRG %d/%d",
+                          gs.sound[t] + 1, gb_program_count(t));
         }
-        c.text(190, y + 13, b, sel ? 0 : 5, 2);
+        c.text(190, y + 10, b, sel ? 0 : 5, 2);
+        c.text(190, y + 28, sub, sel ? 0 : 5, 1);
         gb_bar(c, 480, y + 14, 210, 16, gs.level[t]);
         if (gs.mute[t]) c.text(700, y + 10, "MUTE", 3, 2);
     }
-    gb_footer(c, "KP1-8 TRACK   +/- SOUND   0 MUTE   UP/DOWN MOVE");
+    gb_footer(c, "KP1-8 TRACK  +/- ALL 108  LEFT/RIGHT FAMILY  0 MUTE  UP/DOWN MOVE");
 }
 
 // ---- page 2: SOUND (per-sound parameters + COLORS palette row) ----
@@ -207,9 +215,9 @@ inline void draw_gb_sound(Canvas& c, const GrooveState& gs, const DrumKit& kit,
             c.text(300, y + 16, nm, sel ? 0 : 5, 2);
             if (drum) {
                 char ib[48];
-                std::snprintf(ib, sizeof(ib), "%s #%d/%d",
-                              kit.role_name(kit.sound_role(rows[r].iv)),
-                              rows[r].iv + 1, kit.sound_count());
+                std::snprintf(ib, sizeof(ib), "#%03d/%d %s",
+                              rows[r].iv + 1, kit.sound_count(),
+                              kit.role_name(kit.sound_role(rows[r].iv)));
                 c.text(620, y + 22, ib, sel ? 0 : 5, 1);
             } else {
                 const GBProgram& pr = gb_program(ui.track, rows[r].iv);
@@ -244,7 +252,7 @@ inline void draw_gb_sound(Canvas& c, const GrooveState& gs, const DrumKit& kit,
         c.text(x + 8, ky + 28, kb, cur ? 0 : 6, 3);
         c.text(x + 8, ky + 56, gb_track_name(t), cur ? 0 : 5, 1);
     }
-    gb_footer(c, "KP1-8 TRACK   UP/DOWN ROW   +/- VALUE   0 ROLE DEFAULT");
+    gb_footer(c, "KP1-8 TRACK  UP/DOWN ROW  +/- ALL 108  LEFT/RIGHT FAMILY  0 DEFAULT");
 }
 
 // ---- page 3: MIXER (1-bit faders) ----

@@ -62,6 +62,7 @@ struct KeypadTarget {
     std::atomic<bool>* cmd_rst = nullptr;
     std::atomic<int>* rev_depth = nullptr;   // 00 key: cycle reverb depth
     std::atomic<bool>* groove = nullptr;     // set: groovebox key mapping active
+    std::atomic<int>* fam_delta = nullptr;   // groovebox: prev/next sample family
 };
 
 inline void keypad_groove_key(KeypadTarget& t, bool ctrl_held,
@@ -101,6 +102,18 @@ inline void keypad_groove_key(KeypadTarget& t, bool ctrl_held,
             if (t.sel_pad) t.sel_pad->store((t.sel_pad->load() + dir + 16) % 16);
         } else if (page == 3) {
             if (t.selected) t.selected->store((t.selected->load() + dir + 10) % 10);
+        } else if (page == 1) {
+            // TRACK page: left/right jump to the prev/next sample family
+            // (up/down still moves the track cursor). +/- still walks every
+            // sample in the kit, so any lane can pick any of the 108.
+            if (t.fam_delta) t.fam_delta->fetch_add(dir);
+            else if (t.selected) t.selected->store((t.selected->load() + dir + 8) % 8);
+        } else if (page == 2) {
+            // SOUND page: on the SOUND/PROGRAM row left/right jump family;
+            // other rows keep the original row cycling.
+            const int row = t.selected ? t.selected->load() : 0;
+            if (row == 0 && t.fam_delta) t.fam_delta->fetch_add(dir);
+            else if (t.selected) t.selected->store((t.selected->load() + dir + 8) % 8);
         } else if (t.selected) {
             t.selected->store((t.selected->load() + dir + 8) % 8);
         }

@@ -454,11 +454,11 @@
     <table>
       <tr><th>Key</th><th>Action</th></tr>
       <tr><td><kbd>KP1–8</kbd></td><td>PATTERN: select pattern · TRACK/SOUND/MIXER/TOOLS: select track by its on-screen number (<code>1 KICK … 4 CHAT … 8 LEAD</code>)</td></tr>
-      <tr><td><kbd>+ / −</kbd></td><td>PATTERN: toggle step · TRACK: cycle sound · SOUND/MIXER/TOOLS: adjust value</td></tr>
+      <tr><td><kbd>+ / −</kbd></td><td>PATTERN: toggle step · TRACK: cycle ANY of the 108 kit samples on every drum track (or the 8 bass/lead programs) · SOUND/MIXER/TOOLS: adjust value</td></tr>
       <tr><td><kbd>0</kbd></td><td>PATTERN: clear step · TRACK: mute · SOUND/MIXER/TOOLS: reset (SOUND row 0 = role default; TOOLS TEMPO row = tap tempo; CLOCK row = AUTO)</td></tr>
       <tr><td><kbd>*</kbd> (hold)</td><td>Roll a fresh pattern into the current slot (tap safe)</td></tr>
       <tr><td><kbd>/</kbd></td><td><b>Hold</b> to regenerate the whole 32-pattern bank (a tap is ignored — safety)</td></tr>
-      <tr><td><kbd>← →</kbd></td><td>Step cursor (PATTERN/TOOLS) / mixer column (MIXER)</td></tr>
+      <tr><td><kbd>← →</kbd></td><td>Step cursor (PATTERN/TOOLS) / mixer column (MIXER) · jump to the prev/next sample family on TRACK or SOUND row 0</td></tr>
       <tr><td><kbd>↑ ↓</kbd></td><td>Track cursor (PATTERN/TRACK) / parameter row (SOUND/TOOLS)</td></tr>
       <tr><td><kbd>Enter</kbd>, <kbd>NumLock</kbd></td><td>Start/stop · cycle PATTERN→TRACK→SOUND→MIXER→TOOLS</td></tr>
       <tr><td><kbd>Ctrl+C/V/X</kbd></td><td>Bank previous/next (the acid box's 1-8/9-16 half flip does not apply here)</td></tr>
@@ -501,8 +501,14 @@
       6 CHAT, 7 OHAT and 57 PERC samples — PERC dominates because the original
       MC-303 ROM packs all Latin/percussion, toms, congas, noise and FX hits
       into that one family. The SOUND page labels each sample's family and index
-      (<code>PERC #52/108</code>) and 0 on the SOUND row jumps back to the
+      (<code>#052/108 PERC</code>) and 0 on the SOUND row jumps back to the
       track's role default.</p>
+    <p>No drum lane is confined to its role family: every drum track can load
+      all 108 samples with <code>+ / −</code> (the TRACK and SOUND pages show
+      the flat index <code>#nnn/108</code>). On TRACK, or on the SOUND row,
+      <code>← / →</code> jumps straight to the first sample of the previous or
+      next family (KICK → SNARE → CLAP → CHAT → OHAT → PERC → KICK), so
+      reaching any kind of hit never requires walking the whole list.</p>
     <p>Patterns live in <code>patterns-gb.dat</code> (override
       <code>ATOM_GROOVE_BANK</code>); the kit loads from
       <code>/usr/share/atom-acid/drumkit.bin</code> (override <code>ATOM_DRUMKIT</code>)
