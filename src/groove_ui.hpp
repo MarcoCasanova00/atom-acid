@@ -19,9 +19,11 @@ struct GrooveUIState {
     int track = 0;        // curTrack (the instrument being edited)
     int selRow = 0;       // track cursor (PATTERN/TRACK) / row (SOUND/TOOLS)
     int selCol = 0;       // step cursor (PATTERN/TOOLS) / mixer column
-    int bpm = 130;        // displayed tempo
+    int bpm = 130;        // displayed tempo (measured external when live)
     bool playing = false;
     bool external = false;
+    bool clockLive = false; // FM-1 clock pulses currently arriving
+    int clockMode = 1;      // 0 AUTO, 1 INT, 2 EXT
     int curPat = 0;
     bool kitLoaded = true;
     int frame = 0;        // animation frame counter (unused in 1-bit, kept)
@@ -39,11 +41,18 @@ inline const char* gb_palette_name(int i) {
     return names[std::clamp(i, 0, kBit1PaletteCount - 1)];
 }
 
-inline void gb_header(Canvas& c, const char* right, int pat, int bpm) {
+inline void gb_header(Canvas& c, const char* right, int pat, int bpm,
+                      int clockMode = 1, bool clockLive = false) {
     const int W = c.w;
     c.rect(0, 0, W, 26, 6);              // solid fg banner
     c.text(8, 6, "ATOM GROOVEBOX", 0, 2);
     c.text(220, 9, right, 0, 1);
+    const char* clk = "INT";
+    if (clockMode == 2)
+        clk = clockLive ? "EXT FM1" : "WAIT FM1";
+    else if (clockMode == 0)
+        clk = clockLive ? "AUTO FM1" : "AUTO INT";
+    c.text(500, 9, clk, 0, 1);
     char buf[32];
     std::snprintf(buf, sizeof(buf), "P%02d  %dBPM", pat + 1, bpm);
     c.text(W - 190, 9, buf, 0, 1);
@@ -69,7 +78,7 @@ inline void gb_bar(Canvas& c, int x, int y, int w, int h, float v,
 inline void draw_gb_pattern(Canvas& c, const GrooveState& gs, const DrumKit&,
                             const GrooveUIState& ui) {
     const int W = c.w;
-    gb_header(c, "PATTERN", ui.curPat, ui.bpm);
+    gb_header(c, "PATTERN", ui.curPat, ui.bpm, ui.clockMode, ui.clockLive);
     const int gx = 92, gy = 42, gw = W - 102, gh = 380;
     const int rows = kGBTracks, cols = kGBSteps;
     const int rw = gh / rows, cw = gw / cols;
@@ -131,7 +140,7 @@ inline void draw_gb_track(Canvas& c, const GrooveState& gs, const DrumKit& kit,
     char hdr[64];
     std::snprintf(hdr, sizeof(hdr), "TRACK [%d %s]",
                   ui.selRow + 1, gb_track_name(ui.selRow));
-    gb_header(c, hdr, ui.curPat, ui.bpm);
+    gb_header(c, hdr, ui.curPat, ui.bpm, ui.clockMode, ui.clockLive);
     const int y0 = 52, rh = 46;
     for (int t = 0; t < kGBTracks; ++t) {
         const int y = y0 + t * rh;
@@ -166,7 +175,7 @@ inline void draw_gb_sound(Canvas& c, const GrooveState& gs, const DrumKit& kit,
     char buf[96];
     std::snprintf(buf, sizeof(buf), "SOUND  [%d %s]",
                   ui.track + 1, gb_track_name(ui.track));
-    gb_header(c, buf, ui.curPat, ui.bpm);
+    gb_header(c, buf, ui.curPat, ui.bpm, ui.clockMode, ui.clockLive);
     const bool drum = ui.track < kGBDrums;
     const int nrows = (drum ? 3 : 2) + 1; // + COLORS row
     const int y0 = 52, rh = 62;
@@ -196,6 +205,22 @@ inline void draw_gb_sound(Canvas& c, const GrooveState& gs, const DrumKit& kit,
             const char* nm = drum ? kit.sound_name(rows[r].iv)
                                   : gb_program_name(ui.track, rows[r].iv);
             c.text(300, y + 16, nm, sel ? 0 : 5, 2);
+            if (drum) {
+                char ib[48];
+                std::snprintf(ib, sizeof(ib), "%s #%d/%d",
+                              kit.role_name(kit.sound_role(rows[r].iv)),
+                              rows[r].iv + 1, kit.sound_count());
+                c.text(620, y + 22, ib, sel ? 0 : 5, 1);
+            } else {
+                const GBProgram& pr = gb_program(ui.track, rows[r].iv);
+                const bool wave = pr.waveA >= 0 || pr.packA >= 0;
+                const int pc = WavTables::instance().pack_count();
+                char wb[40];
+                if (!wave) std::snprintf(wb, sizeof(wb), "SYNTH");
+                else if (pc > 0) std::snprintf(wb, sizeof(wb), "WAVE PACK %d", pc);
+                else std::snprintf(wb, sizeof(wb), "WAVE BUILT-IN");
+                c.text(300, y + 38, wb, sel ? 0 : 5, 1);
+            }
         } else if (drum && r == 1) {
             std::snprintf(buf, sizeof(buf), "%+d", rows[r].iv - 24);
             c.text(300, y + 16, buf, sel ? 0 : 5, 2);
@@ -219,13 +244,13 @@ inline void draw_gb_sound(Canvas& c, const GrooveState& gs, const DrumKit& kit,
         c.text(x + 8, ky + 28, kb, cur ? 0 : 6, 3);
         c.text(x + 8, ky + 56, gb_track_name(t), cur ? 0 : 5, 1);
     }
-    gb_footer(c, "KP1-8 TRACK   UP/DOWN ROW   +/- VALUE   0 RESET");
+    gb_footer(c, "KP1-8 TRACK   UP/DOWN ROW   +/- VALUE   0 ROLE DEFAULT");
 }
 
 // ---- page 3: MIXER (1-bit faders) ----
 inline void draw_gb_mixer(Canvas& c, const GrooveState& gs, const DrumKit&,
                           const GrooveUIState& ui) {
-    gb_header(c, "MIXER", ui.curPat, ui.bpm);
+    gb_header(c, "MIXER", ui.curPat, ui.bpm, ui.clockMode, ui.clockLive);
     const int cols = kGBTracks + 2; // tracks + MASTER + FX
     const int y0 = 70, fh = 300;
     const int cw = 68, gap = 8;
@@ -258,41 +283,50 @@ inline void draw_gb_mixer(Canvas& c, const GrooveState& gs, const DrumKit&,
     gb_footer(c, "KP1-8 TRACK   LEFT/RIGHT COL   +/- LEVEL   0 RESET   ENTER PLAY");
 }
 
-// ---- page 4: TOOLS (ratchet / chance / swing / tempo) ----
+// ---- page 4: TOOLS (ratchet / chance / swing / tempo / clock) ----
 inline void draw_gb_tools(Canvas& c, const GrooveState& gs, const DrumKit&,
                           const GrooveUIState& ui) {
     const int W = c.w;
     char buf[96];
     std::snprintf(buf, sizeof(buf), "TOOLS  [%d %s  S%02d]",
                   ui.track + 1, gb_track_name(ui.track), ui.selCol + 1);
-    gb_header(c, buf, ui.curPat, ui.bpm);
+    gb_header(c, buf, ui.curPat, ui.bpm, ui.clockMode, ui.clockLive);
     const auto& st = gs.pats[ui.curPat][ui.track][ui.selCol];
-    const int y0 = 70, rh = 100;
-    const char* labels[4] = {"RATCHET", "CHANCE", "SWING", "TEMPO"};
-    int vals[4] = {st.ratchet, st.chance, gs.swing, ui.bpm};
-    for (int r = 0; r < 4; ++r) {
+    const int y0 = 42, rh = 82;
+    const char* labels[5] = {"RATCHET", "CHANCE", "SWING", "TEMPO", "CLOCK"};
+    static const char* modes[3] = {"AUTO", "INT", "EXT"};
+    int vals[5] = {st.ratchet, st.chance, gs.swing, ui.bpm, ui.clockMode};
+    for (int r = 0; r < 5; ++r) {
         const int y = y0 + r * rh;
         const bool sel = r == ui.selRow;
         const int vmax = r == 0 ? 4 : (r == 1 ? 100 : (r == 2 ? 75 : 300));
         const float barv = r == 3
             ? static_cast<float>(vals[r] - 40) / 260.0f
-            : static_cast<float>(vals[r]) / static_cast<float>(vmax);
+            : (r == 4 ? static_cast<float>(vals[r]) / 2.0f
+                      : static_cast<float>(vals[r]) / static_cast<float>(vmax));
         char vb[24];
         if (r == 3) std::snprintf(vb, sizeof(vb), "%d BPM", vals[r]);
+        else if (r == 4) std::snprintf(vb, sizeof(vb), "%s",
+                                       modes[std::clamp(vals[r], 0, 2)]);
         else std::snprintf(vb, sizeof(vb), "%d", vals[r]);
         if (sel) {
-            c.rect(60, y, W - 120, rh - 24, 6);
-            c.text(84, y + 18, labels[r], 0, 3);
-            c.text(340, y + 18, vb, 0, 3);
-            gb_bar(c, 84, y + 54, 400, 16, barv, 1.0f);
+            c.rect(60, y, W - 120, rh - 16, 6);
+            c.text(84, y + 10, labels[r], 0, 3);
+            c.text(340, y + 10, vb, 0, 3);
+            gb_bar(c, 84, y + 40, 400, 14, barv, 1.0f);
         } else {
-            c.rect(60, y, W - 120, rh - 24, 1);
-            c.text(84, y + 18, labels[r], 6, 3);
-            c.text(340, y + 18, vb, 6, 3);
-            gb_bar(c, 84, y + 54, 400, 16, barv, 1.0f);
+            c.rect(60, y, W - 120, rh - 16, 1);
+            c.text(84, y + 10, labels[r], 6, 3);
+            c.text(340, y + 10, vb, 6, 3);
+            gb_bar(c, 84, y + 40, 400, 14, barv, 1.0f);
         }
     }
-    gb_footer(c, "KP1-8 TRK  +/- VALUE  0 RESET/TAP  ARROWS MOVE  TEMPO: +/- BPM");
+    gb_footer(c, "KP1-8 TRK  +/- VALUE  0 RESET/TAP  UP/DOWN ROW  CLOCK: AUTO/INT/EXT");
+    char wt[32];
+    const int pc = WavTables::instance().pack_count();
+    if (pc > 0) std::snprintf(wt, sizeof(wt), "WAVE PACK %d", pc);
+    else std::snprintf(wt, sizeof(wt), "WAVE BUILT-IN");
+    c.text(W - 110, c.h - 14, wt, 6, 1);
 }
 
 inline void draw_groove_screen(Canvas& c, const GrooveState& gs,

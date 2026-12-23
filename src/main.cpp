@@ -162,11 +162,12 @@ inline void apply_gb_program(Voice& v, int which, int idx) {
 // Fire the current step (called every clock pulse). Chance and ratchet are
 // per drum-track step properties; the bass/lead always sound on the step
 // head, and only when the step is not skipped.
-inline void groove_pulse(Runtime& rt) {
+inline void groove_pulse(Runtime& rt, int ppqn = 0) {
     GrooveState& gs = rt.gst;
     if (!gs.running()) return; // stopped: never retrigger the held step
     const int step = gs.current_step();
-    const int tps = std::max(1, gs.ticks_per_step(rt.ppqn.load()));
+    const int tps = std::max(1, gs.ticks_per_step(
+        ppqn > 0 ? ppqn : rt.ppqn.load()));
     const int tick = gs.step_tick_;
 
     if (tick == 0) {
@@ -241,6 +242,17 @@ constexpr long long kClockTimeoutMs = 700;
     return last != 0 && (now_ms() - last) < kClockTimeoutMs;
 }
 
+// Once the external clock has been silent past the timeout, forget that it
+// was ever acquired. The next pulse then re-arms the transport on step 0
+// (when play is on), so a restarted master re-syncs the bar instead of the
+// box continuing from wherever the internal fallback happened to be.
+[[maybe_unused]] void forget_lost_clock(Runtime& rt) {
+    const long long last = rt.last_clock_ms.load();
+    if (rt.clock_seen.load() && last != 0 &&
+        now_ms() - last >= kClockTimeoutMs)
+        rt.clock_seen.store(false);
+}
+
 // ViewState flags: `external` means "a master clock is running the box now".
 [[maybe_unused]] void fill_clock_view(const Runtime& rt, ViewState& vs) {
     const bool live = clock_live(rt);
@@ -255,15 +267,21 @@ constexpr long long kClockTimeoutMs = 700;
 [[maybe_unused]] void handle_ui(Runtime& rt) {
     const int page = rt.page.load();
 
-    // Transport toggle from keys (Enter/Space toggles rt.play).
+    // Transport toggle from keys (Enter/Space toggles rt.play). While an
+    // external clock is actually running (or the transport is already armed
+    // for one), a play transition must wait for the next clock pulse instead
+    // of disarming and firing early.
     {
         static bool last_play = true;
         const bool p = rt.play.load();
         if (p != last_play) {
             last_play = p;
+            const int m = rt.clock_mode.load();
             std::lock_guard<std::mutex> lock(rt.mu);
             if (p) {
-                if (rt.clock_mode.load() == Sequencer::ModeExternal)
+                if (m == Sequencer::ModeExternal ||
+                    (m == Sequencer::ModeAuto &&
+                     (clock_live(rt) || rt.seq.waiting_for_clock())))
                     rt.seq.arm_start(rt.voice); // wait for the FM-1 clock
                 else
                     rt.seq.start(rt.voice);
@@ -444,19 +462,52 @@ constexpr long long kClockTimeoutMs = 700;
         last_page = page;
     }
 
+    // Clock-source changes (TOOLS: AUTO -> INT -> EXT -> AUTO). Apply them
+    // here so the sequencer follows the selected source immediately:
+    // INT starts the internal transport, EXT waits armed for the next clock,
+    // AUTO arms only while the external clock is live (or already armed).
+    static bool last_play = true;
+    static int last_cmode = -1;
+    {
+        const int m = rt.clock_mode.load();
+        const bool changed = last_cmode >= 0 && m != last_cmode;
+        last_cmode = m;
+        if (changed) {
+            std::lock_guard<std::mutex> lock(rt.mu);
+            if (m == Sequencer::ModeInternal) {
+                rt.play.store(true);
+                last_play = true;
+                rt.gst.start();
+                groove_pulse(rt, rt.ppqn.load());
+            } else if (m == Sequencer::ModeExternal) {
+                if (rt.play.load()) rt.gst.arm_start();
+                else rt.gst.stop();
+            } else if (m == Sequencer::ModeAuto && rt.play.load()) {
+                if (clock_live(rt) || rt.gst.waiting_for_clock())
+                    rt.gst.arm_start();
+                else if (!rt.gst.running()) {
+                    rt.gst.start();
+                    groove_pulse(rt, rt.ppqn.load());
+                }
+            }
+        }
+    }
+
     // Transport toggle from keys (Enter/Space toggles rt.play).
     {
-        static bool last_play = true;
         const bool p = rt.play.load();
         if (p != last_play) {
             last_play = p;
+            const int m = rt.clock_mode.load();
             std::lock_guard<std::mutex> lock(rt.mu);
             if (p) {
-                if (rt.clock_mode.load() == Sequencer::ModeExternal) {
+                if (m == Sequencer::ModeExternal ||
+                    (m == Sequencer::ModeAuto &&
+                     (clock_live(rt) || rt.gst.waiting_for_clock()))) {
                     rt.gst.arm_start();
                 } else {
                     rt.gst.start();
-                    groove_pulse(rt);
+                    groove_pulse(rt, rt.ppqn.load());
                 }
             } else {
                 rt.gst.stop();
@@ -565,13 +616,27 @@ constexpr long long kClockTimeoutMs = 700;
             if (dir != 0)
                 rt.gst.palette = (rt.gst.palette + dir + kBit1PaletteCount) %
                                  kBit1PaletteCount;
-        } else if (row == 0 && dir != 0) {
+        } else if (row == 0) {
             const int cnt = (t < kGBDrums)
                 ? std::max(1, rt.kit.sound_count())
                 : gb_program_count(t);
-            rt.gst.sound[t] = (rt.gst.sound[t] + dir + cnt) % cnt;
-            if (t == GB_BASS) apply_gb_program(rt.gbass, GB_BASS, rt.gst.sound[t]);
-            else if (t == GB_LEAD) apply_gb_program(rt.glead, GB_LEAD, rt.gst.sound[t]);
+            if (dir != 0) {
+                rt.gst.sound[t] = (rt.gst.sound[t] + dir + cnt) % cnt;
+                if (t == GB_BASS) apply_gb_program(rt.gbass, GB_BASS, rt.gst.sound[t]);
+                else if (t == GB_LEAD) apply_gb_program(rt.glead, GB_LEAD, rt.gst.sound[t]);
+            } else if (resetCmd) {
+                // 0 on the SOUND row jumps back to the track's role default
+                // (KICK -> 606 BD, SNARE -> 606 SD, ...), so the 57 PERC
+                // entries never trap the selector.
+                if (t < kGBDrums) {
+                    const int d = rt.kit.default_sound(t);
+                    if (d >= 0) rt.gst.sound[t] = d;
+                } else {
+                    rt.gst.sound[t] = 0;
+                    if (t == GB_BASS) apply_gb_program(rt.gbass, GB_BASS, 0);
+                    else apply_gb_program(rt.glead, GB_LEAD, 0);
+                }
+            }
         } else if (t < kGBDrums) {
             if (row == 1) {
                 if (resetCmd) rt.gst.tune[t] = 0;
@@ -612,14 +677,15 @@ constexpr long long kClockTimeoutMs = 700;
 }
 
 // TOOLS page (4): per-step ratchet/chance for the cursor drum cell + global
-// swing and tempo. TEMPO row: +/- adjusts the shared BPM (1 BPM per press,
-// 40..300), 0 = tap tempo.
+// swing, tempo and clock source. TEMPO row: +/- adjusts the shared BPM
+// (1 BPM per press, 40..300), 0 = tap tempo. CLOCK row: +/- cycles
+// AUTO -> INT -> EXT, 0 returns to AUTO.
 [[maybe_unused]] void handle_groove_tools(Runtime& rt) {
     std::lock_guard<std::mutex> lock(rt.mu);
     const int ps = rt.pat_set.exchange(-1);
     if (ps >= 0 && ps < kGBDrums) rt.gst.curTrack = ps;
     const int t = std::clamp(rt.gst.curTrack, 0, kGBDrums - 1);
-    const int row = std::clamp(rt.selected.load(), 0, 3);
+    const int row = std::clamp(rt.selected.load(), 0, 4);
     const int s = std::clamp(rt.sel_pad.load(), 0, kGBSteps - 1);
     rt.gst.curTrack = t;
     rt.gst.curStep = s;
@@ -629,6 +695,14 @@ constexpr long long kClockTimeoutMs = 700;
     const int dir = n - d;
     const bool resetCmd = rt.cmd_rst.exchange(false);
     if (!dir && !resetCmd) return;
+    if (row == 4) { // CLOCK: AUTO / INT / EXT
+        if (dir != 0)
+            rt.clock_mode.store(
+                (rt.clock_mode.load() + dir + 3) % 3);
+        else
+            rt.clock_mode.store(Sequencer::ModeAuto);
+        return;
+    }
     if (row == 3) { // TEMPO (global)
         static auto last_tap = std::chrono::steady_clock::time_point{};
         static bool have_tap = false;
@@ -765,7 +839,10 @@ constexpr long long kClockTimeoutMs = 700;
     rt.seq.apply_knobs(rt.voice);
 }
 
-void on_clock(Runtime& rt, std::chrono::steady_clock::time_point now) {
+// Measure the incoming 24-PPQN clock and smooth the displayed tempo. Shared
+// by both modes so the groovebox header follows the master too.
+inline void update_midi_clock_bpm(Runtime& rt,
+                                  std::chrono::steady_clock::time_point now) {
     static std::chrono::steady_clock::time_point last;
     static bool have_last = false;
     if (have_last) {
@@ -782,6 +859,10 @@ void on_clock(Runtime& rt, std::chrono::steady_clock::time_point now) {
     }
     last = now;
     have_last = true;
+}
+
+void on_clock(Runtime& rt, std::chrono::steady_clock::time_point now) {
+    update_midi_clock_bpm(rt, now);
     rt.last_clock_ms.store(now_ms());
     std::lock_guard<std::mutex> lock(rt.mu);
     // The FM-FAM sends 24 clocks a quarter: never run the external path at a
@@ -1048,9 +1129,24 @@ inline void enable_denormal_flush() {
 #endif
 }
 
+[[maybe_unused]] void load_wavetables() {
+    WavTables& wt = WavTables::instance();
+    const bool from_path = wt.load(std::getenv("ATOM_WAVETABLES"));
+    if (wt.pack_count() > 0) {
+        std::fprintf(stderr,
+            "atom-acid: wavetables: %d pack tables from %s (%d total)\n",
+            wt.pack_count(), wt.source_path().c_str(), wt.count());
+    } else {
+        std::fprintf(stderr,
+            "atom-acid: wavetables: built-in %d tables only%s\n",
+            WavTables::kTables,
+            from_path ? "" : " (no ATOMWT01 pack found)");
+    }
+}
+
 [[maybe_unused]] int run_sim(int seconds, const char* wav_path, const char* ppm_path) {
     enable_denormal_flush();
-    WavTables::instance().load(std::getenv("ATOM_WAVETABLES"));
+    load_wavetables();
     Runtime rt;
     constexpr int rate = 44100;
     rt.voice.sample_rate = static_cast<float>(rate);
@@ -1283,11 +1379,15 @@ void run_midi_groove(Runtime& rt) {
         rt.glead.note_off();
         rt.midi_held.store(false);
     };
-    // Shared with the internal ticker: step the groove transport.
+    // Shared with the internal ticker: step the groove transport. External
+    // MIDI clock is fixed at 24 PPQN, so groove_pulse must use 24 too (not
+    // the saved internal ppqn, which is 96 on the live box and would break
+    // ratchet subdivision timing).
     auto fire_clock = [&]() {
+        update_midi_clock_bpm(rt, std::chrono::steady_clock::now());
         std::lock_guard<std::mutex> lock(rt.mu);
         rt.gst.clock(24, [&](int) {});
-        groove_pulse(rt);
+        groove_pulse(rt, 24);
         rt.last_clock_ms.store(now_ms());
     };
     while (!rt.quit.load()) {
@@ -1313,7 +1413,10 @@ void run_midi_groove(Runtime& rt) {
                 const bool first = !rt.clock_seen.exchange(true);
                 rt.external_clock.store(true);
                 if (rt.clock_mode.load() != Sequencer::ModeInternal) {
-                    if (first) {
+                    // Acquiring a clock without START: land on step 0 at the
+                    // first pulse. If the transport was explicitly stopped,
+                    // remember the clock but do not start playing by itself.
+                    if (first && rt.play.load()) {
                         std::lock_guard<std::mutex> lock(rt.mu);
                         rt.gst.arm_start();
                     }
@@ -1327,6 +1430,7 @@ void run_midi_groove(Runtime& rt) {
                 rt.play.store(true);
                 rt.gst.arm_start();
                 rt.clock_seen.store(true);
+                rt.external_clock.store(true);
                 break;
             }
             case SND_SEQ_EVENT_CONTINUE: {
@@ -1529,8 +1633,9 @@ void run_midi(Runtime& rt) {
                 if (rt.clock_mode.load() != Sequencer::ModeInternal) {
                     // Acquiring a clock without a START (FM-1 already running):
                     // land on step 0 at the first pulse instead of continuing
-                    // from wherever the internal clock happened to be.
-                    if (first) {
+                    // from wherever the internal clock happened to be. Do not
+                    // auto-play when the player has explicitly stopped.
+                    if (first && rt.play.load()) {
                         std::lock_guard<std::mutex> lock(rt.mu);
                         rt.seq.arm_start(rt.voice);
                     }
@@ -1822,6 +1927,7 @@ int run_target(Runtime& rt) {
     double last_draw_ms = 0.0, last_flush_ms = 0.0;
     while (!rt.quit.load()) {
         handle_ui(rt);
+        forget_lost_clock(rt);
         const auto now = std::chrono::steady_clock::now();
         if (!external_active(rt)) {
             // An external STOP left the transport parked. Once the clock is
@@ -1987,9 +2093,13 @@ int run_groove_target(Runtime& rt) {
     {
         std::lock_guard<std::mutex> lock(rt.mu);
         GrooveUIState ui;
-        ui.bpm = static_cast<int>(rt.base_bpm.load());
+        const bool clive = clock_live(rt);
+        ui.bpm = clive ? static_cast<int>(std::lround(rt.bpm.load()))
+                       : static_cast<int>(std::lround(rt.base_bpm.load()));
         ui.track = rt.gst.curTrack;
         ui.curPat = rt.gst.pattern_of();
+        ui.clockMode = rt.clock_mode.load();
+        ui.clockLive = clive;
         draw_groove_screen(fb, rt.gst, rt.kit, ui);
         fb.flush();
     }
@@ -2009,6 +2119,7 @@ int run_groove_target(Runtime& rt) {
     auto last_tick = std::chrono::steady_clock::now();
     while (!rt.quit.load()) {
         handle_groove_ui(rt);
+        forget_lost_clock(rt);
         const auto now = std::chrono::steady_clock::now();
         if (!external_active(rt)) {
             // First boot: start on the downbeat. cont() produces no tick-0
@@ -2051,16 +2162,20 @@ int run_groove_target(Runtime& rt) {
                 ui.selRow = std::clamp(sel, 0,
                     (snap.curTrack < kGBDrums ? 3 : 2));
             } else if (ui.page == 4) {
-                ui.selRow = std::clamp(sel, 0, 3); // TOOLS row
+                ui.selRow = std::clamp(sel, 0, 4); // TOOLS row incl. CLOCK
             } else {
                 ui.selRow = std::clamp(sel, 0, kGBTracks - 1);
             }
             // MIXER edits the selected column; elsewhere the column is the step.
             ui.selCol = (ui.page == 3) ? std::clamp(sel, 0, kGBTracks + 1)
                                        : std::clamp(pad, 0, kGBSteps - 1);
-            ui.bpm = static_cast<int>(rt.base_bpm.load());
+            const bool clive = clock_live(rt);
+            ui.bpm = clive ? static_cast<int>(std::lround(rt.bpm.load()))
+                           : static_cast<int>(std::lround(rt.base_bpm.load()));
             ui.playing = snap.running();  // snapshot copy, not the live object
             ui.external = external_active(rt);
+            ui.clockLive = clive;
+            ui.clockMode = rt.clock_mode.load();
             ui.curPat = snap.pattern_of();
             ui.kitLoaded = rt.kit.loaded();
             ui.peak = rt.peak.load();
@@ -2068,6 +2183,52 @@ int run_groove_target(Runtime& rt) {
             ui.frame = gb_frame++;
             draw_groove_screen(fb, snap, rt.kit, ui);
             fb.flush();
+        }
+        {
+            static auto last_stat = std::chrono::steady_clock::now();
+            static const int stat_ms = [] {
+                const char* s = std::getenv("ATOM_STAT_MS");
+                int v = s && *s ? std::atoi(s) : 5000;
+                return std::clamp(v, 100, 60000);
+            }();
+            static float peak_hold = 0.0f;
+            static int polls = 0, loud = 0;
+            const float pnow = rt.peak.load();
+            peak_hold = std::max(peak_hold, pnow);
+            ++polls;
+            if (pnow > 0.01f) ++loud;
+            if (now - last_stat >= std::chrono::milliseconds(stat_ms)) {
+                last_stat = now;
+                bool running = false;
+                int step = 0, pat = 0, track = 0, sound = 0;
+                {
+                    std::lock_guard<std::mutex> lock(rt.mu);
+                    running = rt.gst.running();
+                    step = rt.gst.current_step();
+                    pat = rt.gst.pattern_of();
+                    track = rt.gst.curTrack;
+                    sound = rt.gst.sound[std::clamp(track, 0, kGBTracks - 1)];
+                }
+                static unsigned long long last_rendered = 0;
+                const unsigned long long r = rt.rendered.load();
+                const unsigned long long rate_now = (r - last_rendered) / 5;
+                last_rendered = r;
+                std::fprintf(stderr,
+                    "[stat] play=%d seq=%d step=%d pat=%d trk=%d snd=%d "
+                    "ext=%d live=%d clock=%d cmode=%d q=%d sw=%d wt=%d "
+                    "peakmax=%.3f loud=%d/%d rate=%llu bpm=%.1f mbpm=%.1f\n",
+                    rt.play.load() ? 1 : 0, running ? 1 : 0, step, pat,
+                    track, sound,
+                    external_active(rt) ? 1 : 0, clock_live(rt) ? 1 : 0,
+                    rt.clock_seen.load() ? 1 : 0, rt.clock_mode.load(),
+                    external_active(rt) ? 24 : rt.ppqn.load(), rt.gst.swing,
+                    WavTables::instance().pack_count(),
+                    peak_hold, loud, polls, rate_now,
+                    rt.base_bpm.load(), rt.bpm.load());
+                peak_hold = 0.0f;
+                polls = 0;
+                loud = 0;
+            }
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
@@ -2091,7 +2252,7 @@ void on_signal(int) {
 
 int main(int argc, char** argv) {
     enable_denormal_flush();  // this thread does float DSP in the sim path
-    WavTables::instance().load(std::getenv("ATOM_WAVETABLES"));
+    load_wavetables();
 #ifdef USE_ALSA
     Runtime rt;
     const bool had_bank = load_bank(rt);

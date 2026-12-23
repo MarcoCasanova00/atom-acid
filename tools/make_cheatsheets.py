@@ -561,8 +561,9 @@ def make_groove_sheet():
             ("keys", ["KP1", "…", "KP8"], "Select track"),
             ("keys", ["↑ ↓"], "Select row: SOUND/PROGRAM · TUNE · LEVEL · COLORS"),
             ("keys", ["+ / -"], "Adjust value / cycle sound or program"),
-            ("keys", ["0"], "Reset selected row to default"),
+            ("keys", ["0"], "Reset row (SOUND row 0 = role default: kick→606 BD, …)"),
             ("text", "Drums: SOUND, TUNE (±24 st), LEVEL (0–1.5), COLORS. Bass/lead: PROGRAM, LEVEL, COLORS."),
+            ("text", "SOUND row shows role + index (PERC #52/108); WAVE rows show WAVE PACK 24 or WAVE BUILT-IN."),
             ("text", "COLORS row cycles 8 palettes: NIGHT MINT AMBER BLUE LILAC FLAME BONE PAPER."),
         ]),
     ]
@@ -575,21 +576,23 @@ def make_groove_sheet():
             ("keys", ["0"], "Reset: track 85 · MASTER 95 · FX 30"),
             ("text", "Column labels show the matching key number (1 KICK … 8 LEAD)."),
         ]),
-        ("TOOLS — GROOVE + TEMPO", ORANGE, [
+        ("TOOLS — GROOVE + CLOCK", ORANGE, [
             ("keys", ["KP1", "…", "KP6"], "Select drum track (keys 1–6)"),
             ("keys", ["← →"], "Select step 1–16"),
-            ("keys", ["↑ ↓"], "Select row: RATCHET · CHANCE · SWING · TEMPO"),
+            ("keys", ["↑ ↓"], "Select row: RATCHET · CHANCE · SWING · TEMPO · CLOCK"),
             ("kv", "RATCHET 1–4", "hits per step · 0 resets to 1"),
             ("kv", "CHANCE 0–100", "probability each loop, ±5 · 0 resets to 100"),
             ("kv", "SWING 0–75", "global off-beat delay, ±5 · 0 resets to 0"),
             ("kv", "TEMPO 40–300", "shared BPM live, ±1 · 0 = TAP TEMPO"),
-            ("text", "Tempo changed here is saved with the bank and shared with ACID BOX. The header shows BPM."),
+            ("kv", "CLOCK AUTO/INT/EXT", "± cycles source · 0 returns AUTO"),
+            ("text", "Header shows clock source/status (INT · AUTO FM1 · EXT FM1 · WAIT FM1) and measured BPM when FM-1 pulses are live. Footer shows WAVE PACK 24 / WAVE BUILT-IN."),
+            ("text", "Tempo and clock source are saved with the bank. External clock is 24 PPQN; swing never stretches the bar; clock loss re-arms step 0."),
         ]),
         ("SOUND PICKER + PALETTES", BLUE, [
             ("text", "Drum kit: 108 samples in 6 families — 12 KICK · 19 SNARE · 7 CLAP · 6 CHAT · 7 OHAT · 57 PERC."),
+            ("text", "PERC is large because the MC-303 ROM packs all Latin/percussion, toms, congas, noise and FX hits there; SOUND labels role + index and 0 returns to role default."),
             ("text", "Synth: 8 BASS programs + 8 LEAD programs, including WAVE wavetable voices."),
             ("text", "Full index: see docs/sound-library-groovebox.png (kit 01–108 + programs 1–8)."),
-            ("text", "Tip: pick the sound on TRACK or SOUND with +/-; tune it on SOUND."),
         ]),
         ("BOOT + RECOVERY", CYAN, [
             ("keys", ["A", "R", "G", "I", "U"], "Boot letters: Acid · Recorder · Groovebox · Import · Update"),

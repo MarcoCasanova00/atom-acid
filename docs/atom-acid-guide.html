@@ -455,7 +455,7 @@
       <tr><th>Key</th><th>Action</th></tr>
       <tr><td><kbd>KP1–8</kbd></td><td>PATTERN: select pattern · TRACK/SOUND/MIXER/TOOLS: select track by its on-screen number (<code>1 KICK … 4 CHAT … 8 LEAD</code>)</td></tr>
       <tr><td><kbd>+ / −</kbd></td><td>PATTERN: toggle step · TRACK: cycle sound · SOUND/MIXER/TOOLS: adjust value</td></tr>
-      <tr><td><kbd>0</kbd></td><td>PATTERN: clear step · TRACK: mute · SOUND/MIXER/TOOLS: reset (TOOLS TEMPO row: tap tempo)</td></tr>
+      <tr><td><kbd>0</kbd></td><td>PATTERN: clear step · TRACK: mute · SOUND/MIXER/TOOLS: reset (SOUND row 0 = role default; TOOLS TEMPO row = tap tempo; CLOCK row = AUTO)</td></tr>
       <tr><td><kbd>*</kbd> (hold)</td><td>Roll a fresh pattern into the current slot (tap safe)</td></tr>
       <tr><td><kbd>/</kbd></td><td><b>Hold</b> to regenerate the whole 32-pattern bank (a tap is ignored — safety)</td></tr>
       <tr><td><kbd>← →</kbd></td><td>Step cursor (PATTERN/TOOLS) / mixer column (MIXER)</td></tr>
@@ -474,18 +474,35 @@
       shows the current track number and name. On PATTERN, KP1–8 choose a
       pattern; on TRACK / SOUND / MIXER / TOOLS, KP1–8 choose the track.</p>
 
-    <h3>TOOLS page — ratchet / chance / swing / tempo</h3>
+    <h3>TOOLS page — ratchet / chance / swing / tempo / clock</h3>
     <p>On the TOOLS page, KP1–8 pick a drum track and ←→ a step: RATCHET
       (1–4 hits per step), CHANCE (probability the step sounds each loop,
-      deterministic) and SWING (global off-beat shift, 0–75%). Up/Down also
-      reaches the TEMPO row: +/- changes the shared BPM (40–300) live, and 0
-      taps the tempo. The PATTERN page marks ratchets as dots and reduced
+      deterministic) and SWING (global off-beat shift, 0–75%; each pair of
+      steps still lasts exactly two 16ths so bars stay locked to external
+      clock). Up/Down also reaches the TEMPO row: +/- changes the shared BPM
+      (40–300) live, and 0 taps the tempo. The CLOCK row cycles AUTO / INT / EXT
+      with +/- (0 returns to AUTO); the header shows the active source
+      (<code>INT</code>, <code>AUTO FM1</code>, <code>EXT FM1</code>,
+      <code>WAIT FM1</code>) and the measured FM-1 BPM while external clock pulses
+      are arriving. The PATTERN page marks ratchets as dots and reduced
       chance as a side tick on the cell.</p>
-    <p>The BASS/LEAD programs are now 8 each: the first four are classic
-      TB-style; the WAVE programs use the groovebox's own synthesized wavetable
-      oscillator (sine, band-limited saw, pulse, formants, hoover, pluck, glass)
-      with table morphing — the same class of sound as InfeKt-FM1's wavetables,
-      generated from scratch, not copied.</p>
+    <p>The BASS/LEAD programs are 8 each: the first four are classic
+      TB-style; the WAVE programs use the groovebox's own wavetable oscillator
+      (sine, band-limited saw, pulse, formants, hoover, pluck, glass) with
+      table morphing, plus the shipped 24-table custom pack
+      (<code>data/wavetables.bin</code>) loaded at boot. The SOUND page shows
+      <code>WAVE PACK 24</code> (or <code>WAVE BUILT-IN</code> if the pack is
+      missing), the TOOLS footer repeats the pack status, and the boot log prints
+      the loaded pack path and table count. Search order:
+      <code>ATOM_WAVETABLES</code> → <code>~/.atom-acid/wavetables.bin</code> →
+      repo <code>data/</code> → <code>/var/lib/atom-acid/</code> →
+      installed <code>/usr/share/atom-acid/</code>, so user packs override the
+      shipped one. The drum kit comprises 12 KICK, 19 SNARE, 7 CLAP,
+      6 CHAT, 7 OHAT and 57 PERC samples — PERC dominates because the original
+      MC-303 ROM packs all Latin/percussion, toms, congas, noise and FX hits
+      into that one family. The SOUND page labels each sample's family and index
+      (<code>PERC #52/108</code>) and 0 on the SOUND row jumps back to the
+      track's role default.</p>
     <p>Patterns live in <code>patterns-gb.dat</code> (override
       <code>ATOM_GROOVE_BANK</code>); the kit loads from
       <code>/usr/share/atom-acid/drumkit.bin</code> (override <code>ATOM_DRUMKIT</code>)
@@ -512,7 +529,7 @@
       </figure>
       <figure class="amber">
         <img class="screen" src="shot-gb-tools.png" alt="Groovebox TOOLS page">
-        <figcaption><b>TOOLS</b> — ratchet / chance / swing / tempo.</figcaption>
+        <figcaption><b>TOOLS</b> — ratchet / chance / swing / tempo / clock, plus wavetable pack status.</figcaption>
       </figure>
     </div>
 

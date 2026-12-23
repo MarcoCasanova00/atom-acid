@@ -219,6 +219,7 @@ struct WavTables {
     std::int16_t data[kTables][kLen];
     std::vector<std::int16_t> pack;        // kLen samples per table
     int pack_count_ = 0;
+    std::string source_;                   // provenance for logs/UI
 
     static WavTables& instance() {
         static WavTables t;
@@ -228,6 +229,8 @@ struct WavTables {
     }
 
     int count() const { return kTables + pack_count_; }
+    int pack_count() const { return pack_count_; }
+    const std::string& source_path() const { return source_; }
 
     const std::int16_t* table(int i) const {
         if (i < kTables) return data[std::clamp(i, 0, kTables - 1)];
@@ -236,22 +239,23 @@ struct WavTables {
     }
 
     // Load an ATOMWT01 pack. Empty path tries the usual install locations;
-    // ATOM_WAVETABLES overrides them. A missing or bad file leaves the eight
-    // built-in tables active, so the groovebox still boots.
+    // ATOM_WAVETABLES overrides them. A user-writable copy in HOME or
+    // /var/lib/atom-acid wins over the shipped /usr/share pack so a custom
+    // table set can be dropped in without rebuilding. A missing or bad file
+    // leaves the eight built-in tables active, so the groovebox still boots.
     bool load(const char* path) {
         if (path && *path) return try_load(path);
         static const char* def[4] = {
             "data/wavetables.bin",
-            "/usr/share/atom-acid/wavetables.bin",
             "/var/lib/atom-acid/wavetables.bin",
-            "/usr/local/share/atom-acid/wavetables.bin"};
-        for (const char* p : def)
-            if (try_load(p)) return true;
-        const char* home = std::getenv("HOME");
-        if (home && *home) {
+            "/usr/local/share/atom-acid/wavetables.bin",
+            "/usr/share/atom-acid/wavetables.bin"};
+        if (const char* home = std::getenv("HOME"); home && *home) {
             const std::string p = std::string(home) + "/.atom-acid/wavetables.bin";
             if (try_load(p.c_str())) return true;
         }
+        for (const char* p : def)
+            if (try_load(p)) return true;
         return false;
     }
     // table index helpers for programs
@@ -281,6 +285,7 @@ private:
         if (!ok) return false;
         pack.swap(tmp);
         pack_count_ = static_cast<int>(cnt);
+        source_ = path;
         return true;
     }
 

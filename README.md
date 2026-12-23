@@ -341,32 +341,42 @@ TOOLS they select the track with the matching number.
 | **TRACK — instruments** | **SOUND — per-track tweaks** |
 |---|---|
 | ![Groovebox TRACK page](docs/shot-gb-track.png) | ![Groovebox SOUND page](docs/shot-gb-sound.png) |
-| **MIXER — faders** | **TOOLS — ratchet / chance / swing / tempo** |
+| **MIXER — faders** | **TOOLS — ratchet / chance / swing / tempo / clock** |
 | ![Groovebox MIXER page](docs/shot-gb-mixer.png) | ![Groovebox TOOLS page](docs/shot-gb-tools.png) |
 
 | Key | Action |
 |---|---|
 | **KP1–8** | PATTERN: select pattern · TRACK/SOUND/MIXER/TOOLS: select track by its on-screen number (`1 KICK … 4 CHAT … 8 LEAD`) |
 | **+ / −** | PATTERN: toggle step · TRACK: cycle sound (8 bass/lead programs incl. WAVE wavetable) · SOUND/MIXER/TOOLS: adjust value |
-| **0** | PATTERN: clear step · TRACK: mute · SOUND/MIXER: reset · TOOLS TEMPO row: tap tempo |
+| **0** | PATTERN: clear step · TRACK: mute · SOUND/MIXER: reset · SOUND row 0: return to role default · TOOLS: reset row (TEMPO row = tap tempo; CLOCK row = AUTO) |
 | **\*** (hold) | Roll a fresh pattern into the slot (tap safe) |
 | **/** | **Hold** to regenerate the whole 32-pattern bank (a quick tap is ignored — safety) |
 | **← →** | Step cursor (PATTERN/TOOLS) / mixer column (MIXER) |
-| **↑ ↓** | Track cursor (PATTERN/TRACK) / parameter row (SOUND) |
+| **↑ ↓** | Track cursor (PATTERN/TRACK) / parameter row (SOUND/TOOLS) |
 | **Enter / NumLock** | Start/stop · cycle PATTERN→TRACK→SOUND→MIXER→TOOLS |
 | **Ctrl+C/V/X** | Bank previous/next (the acid box's 1-8/9-16 half flip does not apply here) |
+
+### Choosing kit sounds (why PERC is big)
+
+The authentic MC-303 kit has **108 samples in six families**: 12 KICK,
+19 SNARE, 7 CLAP, 6 CHAT, 7 OHAT and 57 PERC. The PERC family holds all the
+Latin/percussion, tom, conga, noise and effect hits from the original ROM,
+so it naturally fills over half the flat 1–108 sound list. All 108 samples
+stay directly selectable with `+ / −`; the SOUND page now labels the role and
+index (`PERC #52/108`, …), and pressing `0` on the SOUND row jumps straight
+back to the track's role default (kick → `606 BD`, snare → `606 SD`, …) so
+you can never get stuck in the PERC range.
 
 ### Wavetable pack (included, plug-and-play)
 
 The eight `W …` bass/lead programs morph between two wavetables. Eight are
 synthesized in code, and a pack of 24 curated cycles (Korg MS-2000 DWGS,
 Access Virus, Massive, Animoog formants, Spectral Growl) ships in
-`data/wavetables.bin` — it is **loaded automatically at boot** (from the
-repo, `/usr/share/atom-acid/`, or `~/.atom-acid/`), no setting needed, and
-the WAVE programs prefer its tables. "Optional" only meant the app still
-boots without the file: a missing pack falls back to the eight built-in
-tables for those programs. Drums, the classic bass/lead programs and the
-acid voice never use wavetables either way. You can also build your own
+`data/wavetables.bin` — it is **loaded automatically at boot**, no setting
+needed, and the WAVE programs prefer its tables. "Optional" only meant the
+app still boots without the file: a missing pack falls back to the eight
+built-in tables for those programs. Drums, the classic bass/lead programs and
+the acid voice never use wavetables either way. You can also build your own
 pack from a WAV collection:
 
 ```
@@ -374,14 +384,18 @@ python3 tools/build_wavetables.py --src /path/to/wavetable-collection -o data/wa
 ```
 
 Serum-style tables (2048-sample frames) and single-cycle WAVs are both
-handled; a `wavetables.bin.txt` manifest lists what went in. The pack is
-loaded from `data/wavetables.bin`, an install path, or `$HOME/.atom-acid/`,
-overridable with `ATOM_WAVETABLES`. The pack is ~12 KB and ships in
+handled; a `wavetables.bin.txt` manifest lists what went in. At boot the log
+prints the pack path and table count, and the groovebox SOUND/TOOLS screens
+show `WAVE PACK 24` when a pack is active (`WAVE BUILT-IN` if not). Pack
+search order is: `$ATOM_WAVETABLES`, then `~/.atom-acid/wavetables.bin`,
+then `data/wavetables.bin` in a repo checkout, `/var/lib/atom-acid/`, and the
+installed `/usr/local/share/atom-acid/` + `/usr/share/atom-acid/` copies. A
+user pack in `~/.atom-acid/` or `/var/lib/atom-acid/` therefore overrides
+the shipped pack without rebuilding. The pack is ~12 KB and ships in
 `data/wavetables.bin` alongside `drumkit.bin` — just clone/pull and it is
-there. The acid voice is unaffected: it never
-uses wavetables.
+there. The acid voice is unaffected: it never uses wavetables.
 
-### TOOLS page (ratchet / chance / swing / tempo)
+### TOOLS page (ratchet / chance / swing / tempo / clock)
 
 Pick a drum track (KP1-8) and step (←→), then:
 
@@ -389,11 +403,18 @@ Pick a drum track (KP1-8) and step (←→), then:
 |---|---|---|
 | RATCHET | 1–4 hits per step (fills the step) | 1 |
 | CHANCE | probability the step sounds each loop (deterministic, stays groovy) | 100% |
-| SWING | shift every off-beat 16th later (global, amount 0–75) | 0 |
+| SWING | shift every off-beat 16th later (global, amount 0–75); a pair of steps still lasts exactly two 16ths, so bars stay locked to external clock | 0 |
 | TEMPO | shared BPM, 40–300 (`+ / −` = 1 BPM per press; `0` = tap tempo) | current BPM |
+| CLOCK | source AUTO / INT / EXT (`+ / −` cycles; `0` returns to AUTO) | saved mode |
 
 Tempo changes inside the groovebox take effect live and are saved with the
 bank on exit, so the next boot (acid box or groovebox) starts at the same BPM.
+The header shows the current clock source/status (`INT`, `AUTO FM1`, `EXT FM1`
+or `WAIT FM1`) and, when FM-1 clock pulses are live, the **measured external
+BPM** instead of the internal base tempo. External clock is always treated as
+true 24 PPQN for both step boundaries and ratchet subdivision; when clock is
+lost the FM-1 is dropped after 700 ms and clock resumption re-arms the bar at
+step 0.
 
 On the PATTERN page, ratchets show as dots on the cell and a reduced chance
 as a side tick.
@@ -556,7 +577,10 @@ starting empty. The groovebox bank (`patterns-gb.dat`) works the same way.
 
 Set **CLOCK OUT = ON** on the FM-1 (settings mode). The Atom follows 24 PPQN
 MIDI clock, START/STOP. In AUTO it follows the FM-1 while it ticks, then falls
-back to internal. Use the CLOCK page (or CC 80) for INT/EXT.
+back to internal. Use the CLOCK page (or CC 80) for INT/EXT in ACID BOX, or
+the **CLOCK row on the groovebox TOOLS page** (AUTO/INT/EXT). The groovebox
+header shows the live clock source and measured external BPM; external clock
+loss re-arms the next start at step 0.
 
 ---
 

@@ -424,17 +424,27 @@ int main() {
     assert(kBit1PaletteCount == 8);
     // wavetable oscillator: 8 tables generated, programs map to them
     assert(WavTables::kTables == 8);
-    const WavTables& T = WavTables::instance();
+    WavTables& T = WavTables::instance();
     for (int i = 0; i < 8; ++i) {
         float peak = 0.0f;
         for (int j = 0; j < 256; ++j)
             peak = std::max(peak, std::abs(T.data[i][j] / 32767.0f));
         assert(peak > 0.3f); // every table has real content
     }
+    // shipped custom pack loads (24 tables appended after the 8 built-ins)
+    assert(T.load("data/wavetables.bin"));
+    assert(T.pack_count() == 24 && T.count() == 32);
+    assert(T.source_path() == "data/wavetables.bin");
+    assert(T.table(WavTables::kTables + 24) != nullptr);
+    // kit role helpers (used by UI sound labels and role default)
+    assert(kit.sound_role(0) == GB_KICK && kit.sound_role(12) == GB_SNARE);
+    assert(kit.sound_role(51) == GB_PERC && kit.sound_role(107) == GB_PERC);
+    assert(std::strcmp(kit.role_name(GB_OHAT), "OHAT") == 0);
+
     WavOsc wosc;
     for (int i = 0; i < 1000; ++i) {
         const float p = static_cast<float>(i % 256) / 256.0f;
-        const float s = wosc.next(p, 0, 7, 0.5f);
+        const float s = wosc.next(p, 8, 31, 0.5f);
         assert(std::isfinite(s));
     }
     assert(gb_program_count(GB_BASS) == 8 && gb_program_count(GB_LEAD) == 8);
@@ -489,20 +499,23 @@ int main() {
     gsr.stop();
     for (int i = 0; i < 10; ++i) gsr.clock(24, [](int) {});
     assert(!gsr.running() && gsr.step_tick_ == 0);
-    // swing delays the onset of odd steps (long-short), not the reverse
+    // swing delays the onset of odd steps (long-short) WITHOUT stretching the
+    // bar: step 0 lasts tps+delay, step 1 lasts tps-delay, so a pair is still
+    // 12 ticks at 24 PPQN and an external/acid clock stays in phase.
     GrooveState gsw;
     gsw.start();
     gsw.swing = 50;
-    int call = 0, at1 = -1, at2 = -1;
-    for (int i = 0; i < 40 && at2 < 0; ++i) {
+    int call = 0, at1 = -1, at2 = -1, at3 = -1;
+    for (int i = 0; i < 40 && at3 < 0; ++i) {
         ++call;
         gsw.clock(24, [&](int s) {
             if (s == 1 && at1 < 0) at1 = call;
             if (s == 2 && at2 < 0) at2 = call;
+            if (s == 3 && at3 < 0) at3 = call;
         });
     }
-    assert(at1 == 8 && at2 - at1 == 6);
-    // a full 16-step bar at swing 50 consumes 112 ticks
+    assert(at1 == 8 && at2 - at1 == 4 && at3 - at2 == 8);
+    // a full 16-step bar at swing 50 still consumes exactly 96 ticks
     GrooveState gsw2;
     gsw2.start();
     gsw2.swing = 50;
@@ -512,7 +525,33 @@ int main() {
         if (gsw2.clock(24, [&](int) {})) ++fired2;
     }
     assert(fired2 == 16);
-    assert(consumed == 112);
+    assert(consumed == 96);
+    // swing 5 (the live bank's setting) must also stay on the 96-tick bar and
+    // only nudge odd steps by one tick — the old code made every pair 13 ticks
+    // and ran the groovebox ~8% slow against the FM-1 external clock.
+    GrooveState gsw5;
+    gsw5.start();
+    gsw5.swing = 5;
+    int f5 = 0, c5 = 0, s1at = -1;
+    for (int i = 0; i < 120 && f5 < 16; ++i) {
+        c5 = i + 1;
+        if (gsw5.clock(24, [&](int s) {
+                if (s == 1) s1at = i + 1;
+                ++f5;
+            })) { }
+    }
+    assert(f5 == 16 && c5 == 96 && s1at == 7);
+    // armed external start: the first clock fires step 0, then every 6 pulses
+    GrooveState garm;
+    garm.arm_start();
+    int armf = 0, arm0 = 0;
+    for (int i = 1; i <= 12; ++i) {
+        garm.clock(24, [&](int s) {
+            ++armf;
+            if (i == 1) arm0 = s;
+        });
+    }
+    assert(arm0 == 0 && armf == 2); // first pulse + step 1 at pulse 7
     // keypad groove mapping: KP1-8 select pattern on PATTERN page,
     // KP9/. move step cursor, +/- toggle, KP0 clear, * hold rolls.
     std::atomic<int> sel{0}, inc{0}, dec{0}, page{2}, pset{-1}, pad{-1};
@@ -553,6 +592,7 @@ int main() {
     keypad_key(t, KEY_DOWN, 1); assert(sel.load() == 0);
     sel.store(2);
     keypad_key(t, KEY_UP, 1); assert(sel.load() == 3); // TOOLS TEMPO row
+    keypad_key(t, KEY_UP, 1); assert(sel.load() == 4); // TOOLS CLOCK row
     keypad_key(t, KEY_KPASTERISK, 2); assert(!gro.load());
     // UI renders all five pages (incl. TOOLS) without crashing, including a
     // melodic track whose SOUND row cursor differs from the track index
@@ -659,13 +699,71 @@ int main() {
     assert(rt.base_bpm.load() > 120.0f && rt.base_bpm.load() < 130.0f);
     rt.selected.store(99);
     handle_groove_tools(rt);
-    assert(rt.selected.load() == 3);
+    assert(rt.selected.load() == 4);
     // SWING row still works alongside TEMPO
     rt.selected.store(2);
     rt.inc.store(1);
     const int old_swing = rt.gst.swing;
     handle_groove_tools(rt);
     assert(rt.gst.swing == old_swing + 5);
+    // CLOCK row cycles AUTO -> INT -> EXT -> AUTO and 0 returns to AUTO
+    rt.selected.store(4);
+    rt.clock_mode.store(Sequencer::ModeAuto);
+    rt.inc.store(1);
+    handle_groove_tools(rt);
+    assert(rt.clock_mode.load() == Sequencer::ModeInternal);
+    rt.inc.store(1);
+    handle_groove_tools(rt);
+    assert(rt.clock_mode.load() == Sequencer::ModeExternal);
+    rt.inc.store(1);
+    handle_groove_tools(rt);
+    assert(rt.clock_mode.load() == Sequencer::ModeAuto);
+    rt.inc.store(1);
+    handle_groove_tools(rt);
+    assert(rt.clock_mode.load() == Sequencer::ModeInternal);
+    rt.cmd_rst.store(true);
+    handle_groove_tools(rt);
+    assert(rt.clock_mode.load() == Sequencer::ModeAuto);
+    // wavetables pack: WAVE programs resolve to pack tables, not the built-in
+    // fallback, when data/wavetables.bin is present.
+    assert(WavTables::instance().load("data/wavetables.bin"));
+    assert(WavTables::instance().pack_count() == 24);
+    {
+        Voice pv;
+        pv.sample_rate = 44100.0f;
+        apply_gb_program(pv, GB_BASS, 4);   // W SIN BS: packA 8, packB 0
+        assert(pv.use_wav && pv.wav_a == WavTables::kTables + 8);
+        assert(pv.wav_b == WavTables::kTables + 0);
+        apply_gb_program(pv, GB_LEAD, 4);   // W HOOVER: packA 2, packB 21
+        assert(pv.use_wav && pv.wav_a == WavTables::kTables + 2);
+        assert(pv.wav_b == WavTables::kTables + 21);
+        apply_gb_program(pv, GB_BASS, 0);   // ACID BS is not a wavetable voice
+        assert(!pv.use_wav);
+    }
+    // SOUND row 0: 0 returns a drum track to its role default
+    rt.page.store(2);
+    rt.selected.store(0);
+    rt.gst.curTrack = GB_KICK;
+    rt.gst.sound[GB_KICK] = 99;
+    rt.cmd_rst.store(true);
+    rt.inc.store(0);
+    rt.dec.store(0);
+    handle_groove_ui(rt);
+    assert(rt.gst.sound[GB_KICK] == 0);
+    // AUTO transport: an external START that arms the groovebox must stay
+    // armed across the next UI pass instead of being restarted immediately.
+    rt.page.store(0);
+    rt.selected.store(0);
+    rt.sel_pad.store(0);
+    rt.clock_mode.store(Sequencer::ModeAuto);
+    rt.play.store(false);
+    rt.gst.stop();
+    handle_groove_ui(rt); // observe play=false
+    rt.last_clock_ms.store(now_ms());
+    rt.play.store(true);
+    rt.gst.arm_start();
+    handle_groove_ui(rt); // armed start must survive (AUTO + live/armed)
+    assert(rt.gst.waiting_for_clock());
     std::puts("transport gate ok");
     return 0;
 }
@@ -959,6 +1057,10 @@ int main() {
         copy_file("data/drumkit.bin", fakedir + "/drumkit.bin");
         copy_file("data/wavetables.bin", fakedir + "/wavetables.bin");
         assert(::setenv("HOME", fakehome.c_str(), 1) == 0);
+        // HOME copy must win over the repo's data/wavetables.bin:
+        assert(WavTables::instance().load(nullptr));
+        assert(WavTables::instance().source_path() ==
+               fakedir + "/wavetables.bin");
         assert(::chdir(dir.c_str()) == 0); // no data/ subdir here
         DrumKit kit;
         assert(kit.load(nullptr));

@@ -103,6 +103,7 @@ struct GrooveState {
     void stop() { running_ = false; armed_ = false; }
     void cont() { running_ = true; armed_ = false; }
     bool running() const { return running_; }
+    bool waiting_for_clock() const { return armed_; }
     int current_step() const { return step_; }
     int ticks_per_step(int ppqn) const { return std::max(1, ppqn / 4); }
 
@@ -120,11 +121,16 @@ struct GrooveState {
         // Swing delays the onset of every odd 16th, so the step that just
         // finished must be even (the next one is the off-beat). 0..75 maps
         // to 0..half a step; at least one tick for any nonzero setting, or
-        // low values would be inaudible at 24 PPQN.
+        // low values would be inaudible at 24 PPQN. The odd step is shortened
+        // by the same amount so a pair of steps still consumes exactly two
+        // steps' worth of clock ticks: swing changes the shuffle, never the
+        // bar length or sync against an external clock.
         const int sw = std::clamp(swing, 0, 75);
-        const int swing_delay = (sw > 0 && (step_ & 1) == 0)
+        const int swing_delay = (sw > 0)
             ? std::max(1, (tps * sw + 75) / 150) : 0;
-        const int thresh = tps + swing_delay;
+        const int thresh = ((step_ & 1) == 0)
+            ? tps + swing_delay
+            : std::max(1, tps - swing_delay);
         if (tick_ < thresh) return false;
         tick_ = 0;
         step_ = (step_ + 1) % kGBSteps;
@@ -164,6 +170,17 @@ struct DrumKit {
         static const char* synth[6] = {"SYN KICK", "SYN SNARE", "SYN CLAP",
                                        "SYN CHAT", "SYN OHAT", "SYN PERC"};
         return synth[std::clamp(i, 0, 5)];
+    }
+    int sound_role(int i) const {
+        if (loaded_ && i >= 0 && i < static_cast<int>(sounds_.size()))
+            return std::clamp(sounds_[static_cast<std::size_t>(i)].role,
+                              0, kGBDrums - 1);
+        return std::clamp(i, 0, kGBDrums - 1);
+    }
+    const char* role_name(int role) const {
+        static const char* names[6] = {"KICK", "SNARE", "CLAP",
+                                       "CHAT", "OHAT", "PERC"};
+        return names[std::clamp(role, 0, kGBDrums - 1)];
     }
     // First kit sound of a drum track's role (e.g. default KICK).
     // Returns -1 when the kit is not loaded (the caller then uses synth).
